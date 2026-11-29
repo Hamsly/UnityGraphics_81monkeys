@@ -115,6 +115,101 @@ Shader "Hidden/ShadowMeshGroup2D"
             }
             ENDHLSL
         }
+
+        // Anterra fork: pass 1 draws a StaticShadowMeshBatch, several casters merged in world space. Same as pass 0,
+        // but each vertex carries its caster's _ShadowCenter (xyz) and _ShadowHeight (w) in TEXCOORD2.
+        Pass
+        {
+            Stencil
+            {
+                Ref [_ShadowStencilGroup]
+                Comp NotEqual
+                Pass Replace
+                Fail Keep
+            }
+
+            HLSLPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ShadowsShared.hlsl"
+
+            struct Attributes
+            {
+                float3 vertex : POSITION;
+                float4 tangent: TANGENT;
+                float2 uv : TEXCOORD0;
+                float4 shadowInfo : TEXCOORD2;
+            };
+
+            struct Varyings
+            {
+                float4 vertex : SV_POSITION;
+                float4 color : COLOR;
+                float2 uv : TEXCOORD0;
+            };
+
+            sampler2D _MainTex;
+            float4 _MainTex_ST;
+
+            uniform float3 _LightPos;
+
+            Varyings vert (Attributes v)
+            {
+                Varyings o;
+                float3 vertexWS = TransformObjectToWorld(v.vertex);
+                const float3 shadowCenter = v.shadowInfo.xyz;
+                const float shadowHeight = v.shadowInfo.w;
+
+                float3 lightDir;
+                lightDir.xy = _LightPos.xy - vertexWS.xy;
+                lightDir.z = 0;
+
+                const float shadowHeightTest = clamp(ceil(_LightPos.z - shadowCenter.z), 0, 1);
+
+                float3 botVert = vertexWS;
+                botVert.z = shadowCenter.z;
+                const float _BaseOffset = ProjectionDistance(botVert, _LightPos) * botVert.z;
+
+                float3 topVert = botVert;
+                topVert.z += shadowHeight;
+                const float _ProjectionOffset = ProjectionDistance(topVert, _LightPos) * topVert.z;
+
+                const float3 lightDirection = normalize(lightDir);
+
+                const float3 worldTangent = TransformObjectToWorldDir(v.tangent.xyz);
+                const float sharedShadowTest = saturate(ceil(-dot(lightDirection, worldTangent)));
+
+                const float3 o1 = (sharedShadowTest * (_ProjectionOffset * -lightDirection));
+                const float3 o2 = ((1 - sharedShadowTest) * (_BaseOffset * -lightDirection));
+
+                const float3 position = vertexWS + o1 + o2;
+
+                o.vertex = TransformWorldToHClip(position);
+
+                o.color.r = shadowHeightTest;
+                o.color.g = 0.5;
+                o.color.b = 0;
+                o.color.a = 1;
+
+                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
+
+                return o;
+            }
+
+            float4 frag (Varyings i) : SV_Target
+            {
+                clip(i.color.r - 1);
+
+                float4 main = tex2D(_MainTex, i.uv);
+                float4 col = i.color;
+                col.g = main.a * col.g;
+
+                return col;
+            }
+            ENDHLSL
+        }
         /*
         Pass
         {

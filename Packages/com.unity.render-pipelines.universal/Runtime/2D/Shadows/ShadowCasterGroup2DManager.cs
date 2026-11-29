@@ -63,19 +63,25 @@ namespace UnityEngine.Rendering.Universal
             }
         }
 
+        // Anterra fork: one GetComponentsInParent call instead of a TryGetComponent per ancestor. Casters run this every
+        // 16 frames and sit under deep hierarchies, so it was most of their update cost. Same result: the topmost
+        // CompositeShadowCaster2D above the caster.
+        static readonly List<CompositeShadowCaster2D> s_CompositeBuffer = new List<CompositeShadowCaster2D>();
+
         static CompositeShadowCaster2D FindTopMostCompositeShadowCaster(ShadowCaster2D shadowMeshCaster)
         {
-            CompositeShadowCaster2D retGroup = null;
+            var parent = shadowMeshCaster.transform.parent;
+            if (parent == null)
+                return null;
 
-            var transformToCheck = shadowMeshCaster.transform.parent;
-            while (transformToCheck != null)
-            {
-                if (transformToCheck.TryGetComponent<CompositeShadowCaster2D>(out var currentGroup))
-                    retGroup = currentGroup;
+            // Ordered from the parent up to the root. The caster is active, so all of its ancestors are.
+            parent.GetComponentsInParent(false, s_CompositeBuffer);
+            var count = s_CompositeBuffer.Count;
+            if (count == 0)
+                return null;
 
-                transformToCheck = transformToCheck.parent;
-            }
-
+            var retGroup = s_CompositeBuffer[count - 1];
+            s_CompositeBuffer.Clear();
             return retGroup;
         }
 

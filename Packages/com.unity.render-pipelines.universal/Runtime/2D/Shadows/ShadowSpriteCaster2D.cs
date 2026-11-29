@@ -174,7 +174,7 @@ namespace UnityEngine.Rendering.Universal
             base.Start();
         }
 
-        public new void Update()
+        protected override void OnFrameUpdate()
         {
             bool rebuildMesh = LightUtility.CheckForChange(m_Direction, ref directionPrev);
             if (m_Size != sizePrev)
@@ -203,8 +203,6 @@ namespace UnityEngine.Rendering.Universal
             {
                 GenerateMesh(m_Size, m_Direction * Mathf.Deg2Rad, ref m_Mesh);
             }
-
-            base.Update();
         }
 
         public override void CastShadows(CommandBuffer cmdBuffer, int layerToRender,Light2D light, Material material,int groupIndex)

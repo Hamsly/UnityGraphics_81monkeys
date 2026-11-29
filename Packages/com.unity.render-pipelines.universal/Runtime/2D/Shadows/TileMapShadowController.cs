@@ -150,6 +150,9 @@ namespace UnityEngine.Rendering.Universal
 
                 if (caster == null) continue;
 
+                // isStatic above only works in the editor.
+                caster.MarkStatic();
+
                 caster.SetMesh(mesh);
                 caster.Bounds = new Rect(
                     -currentLayer.unitSize * 0.5f,

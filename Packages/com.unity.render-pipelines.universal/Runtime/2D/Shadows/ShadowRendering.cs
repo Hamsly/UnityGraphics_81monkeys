@@ -20,6 +20,12 @@ namespace UnityEngine.Rendering.Universal
 
         private const float k_BlurStrength_Value = 2;
 
+        // Anterra fork: stencil values 1..239 go to shadow groups in draw order (wrapping around). The top values are
+        // reserved for ShadowCustomCaster2D: its materials are also driven by game scripts every frame, so they can't
+        // be swapped for one copy per group, and each custom caster keeps a fixed value instead.
+        internal const int k_CustomCasterStencilValues = 16;
+        private const int k_GroupStencilValues = 255 - k_CustomCasterStencilValues;
+
         private static int m_WorkingTextureId;
         private static int[] m_RenderTargetIds = null;
 
@@ -30,6 +36,24 @@ namespace UnityEngine.Rendering.Universal
 
         private static readonly List<ShadowCaster2D> s_LightCasters = new List<ShadowCaster2D>(128);
         private static readonly List<ShadowCaster2D> s_Silhouettes = new List<ShadowCaster2D>(128);
+
+        // Anterra fork: the camera being rendered, for the light area clear and blur.
+        private static Camera s_Camera;
+        private static int s_LightPassCount;
+        private static Mesh s_UnitQuad;
+        private static readonly int k_ShadowWorkingTexID = Shader.PropertyToID("_ShadowWorkingTex");
+        private static readonly int k_ShadowAreaTexelSizeID = Shader.PropertyToID("_ShadowAreaTexelSize");
+
+        private const int k_PassBlurFullScreen = 0;
+        private const int k_PassBlurArea = 1;
+        private const int k_PassClearArea = 2;
+
+        // Texels around the light's square that are still written, and the extra texels the blur reads beyond those.
+        private const float k_AreaOutputMargin = 2;
+        private const float k_AreaClearMargin = k_AreaOutputMargin + 3;
+
+        // Above this share of the screen a full screen clear and blur is cheaper than drawing quads.
+        private const float k_AreaMaxScreenShare = 0.8f;
 
         public static uint maxTextureCount { get; private set; }
 
@@ -52,6 +76,7 @@ namespace UnityEngine.Rendering.Universal
         /// </summary>
         public static void PrepareShadows(Camera camera)
         {
+            s_Camera = camera;
             var cameraRect = camera.OrthographicBounds();
 
             var shadowCamera = ShadowRealm2D.Instance != null ? ShadowRealm2D.Instance.ShadowCamera : null;
@@ -142,7 +167,7 @@ namespace UnityEngine.Rendering.Universal
             if (rendererData.shadowMaterials == null)
                 rendererData.RebuildMaterials();
 
-            var shadowMaterialIndex = index % 255;
+            var shadowMaterialIndex = index % k_GroupStencilValues;
             ref var material = ref rendererData.shadowMaterials[(int)shadowMaterialType, shadowMaterialIndex];
             if (material == null)
             {
@@ -162,7 +187,7 @@ namespace UnityEngine.Rendering.Universal
             if (rendererData.removeSelfShadowMaterials == null)
                 rendererData.RebuildMaterials();
 
-            var shadowMaterialIndex = index % 255;
+            var shadowMaterialIndex = index % k_GroupStencilValues;
             ref var material = ref rendererData.removeSelfShadowMaterials[shadowMaterialIndex];
             if (material == null)
             {
@@ -243,13 +268,25 @@ namespace UnityEngine.Rendering.Universal
                 RenderBufferStoreAction.Store,
                 RenderBufferLoadAction.DontCare,
                 RenderBufferStoreAction.DontCare);
-            cmdBuffer.ClearRenderTarget(true, true, Color.black); // clears the stencil as well
+
+            // A point light only reads its shadow texture inside its square, so when that square is a small part of
+            // the screen only that area (plus what the blur reads) is cleared and blurred.
+            var postRenderMaterial = rendererData.GetPostRenderShadowMaterial();
+            var textureScale = Mathf.Clamp(rendererData.lightRenderTextureScale, 0.01f, 1.0f); // as in CreateShadowRenderTexture
+            var areaWidth = (int)(width * textureScale);
+            var areaHeight = (int)(height * textureScale);
+            var useArea = TryGetLightArea(light, areaHeight, out var outputMatrix, out var clearMatrix);
+            if (useArea)
+                cmdBuffer.DrawMesh(s_UnitQuad, clearMatrix, postRenderMaterial, 0, k_PassClearArea);
+            else
+                cmdBuffer.ClearRenderTarget(true, true, Color.black); // clears the stencil as well
 
             var p = light.transform.position;
             cmdBuffer.SetGlobalVector(k_LightPosID, new Vector4(p.x, p.y, -p.z, 0));
 
             var incrementingGroupIndex = 0;
             var previousShadowGroupIndex = -1;
+            var pass = ++s_LightPassCount;
 
             s_Silhouettes.Clear();
 
@@ -271,7 +308,22 @@ namespace UnityEngine.Rendering.Universal
                 }
 
                 var shadowMaterial = rendererData.GetShadowMaterial(shadowCaster.materialType, incrementingGroupIndex);
-                shadowCaster.CastShadows(cmdBuffer, layerToRender, light, shadowMaterial, incrementingGroupIndex);
+
+                // Static mesh members of a composite are drawn once, as their merged mesh, when the first one is reached.
+                if (shadowCaster is ShadowMeshCaster2D meshCaster &&
+                    meshCaster.m_ShadowCasterGroup is CompositeShadowCaster2D composite &&
+                    composite.TryGetStaticMeshBatch(meshCaster, out var batch))
+                {
+                    if (batch.lastDrawnPass != pass)
+                    {
+                        batch.lastDrawnPass = pass;
+                        batch.Draw(cmdBuffer, shadowMaterial);
+                    }
+                }
+                else
+                {
+                    shadowCaster.CastShadows(cmdBuffer, layerToRender, light, shadowMaterial, incrementingGroupIndex);
+                }
 
                 if (shadowCaster.useRendererSilhouette)
                     s_Silhouettes.Add(shadowCaster);
@@ -283,7 +335,76 @@ namespace UnityEngine.Rendering.Universal
             // Blur the final render into the light's shadow texture
             cmdBuffer.SetGlobalVector(k_MainTex_TexelSize, new Vector4(1f / width, 1f / height, width, height));
             cmdBuffer.SetGlobalFloat(k_BlurStrength, k_BlurStrength_Value);
-            cmdBuffer.Blit(workingTexture, renderTexture, rendererData.GetPostRenderShadowMaterial(), -1);
+            if (useArea)
+            {
+                // Pixels outside the area keep whatever the texture held. The light never reads them.
+                cmdBuffer.SetGlobalTexture(k_ShadowWorkingTexID, workingTexture);
+                cmdBuffer.SetGlobalVector(k_ShadowAreaTexelSizeID, new Vector4(1f / areaWidth, 1f / areaHeight, areaWidth, areaHeight));
+                cmdBuffer.SetRenderTarget(renderTexture, RenderBufferLoadAction.Load, RenderBufferStoreAction.Store);
+                cmdBuffer.DrawMesh(s_UnitQuad, outputMatrix, postRenderMaterial, 0, k_PassBlurArea);
+            }
+            else
+            {
+                cmdBuffer.Blit(workingTexture, renderTexture, postRenderMaterial, k_PassBlurFullScreen);
+            }
+        }
+
+        /// <summary>
+        /// Gets the world space quads covering a point light's square (plus the blur margins), clipped to the
+        /// camera. Returns false when the full screen path must be used: not an orthographic camera, not a point
+        /// light, a persistent light (drawn at the origin), or a square that covers most of the screen.
+        /// </summary>
+        private static bool TryGetLightArea(Light2D light, int height, out Matrix4x4 outputMatrix, out Matrix4x4 clearMatrix)
+        {
+            outputMatrix = clearMatrix = default;
+
+            var camera = s_Camera;
+            if (camera == null || !camera.orthographic || !light.isPointLight || light.lightIsPersistent || height <= 0)
+                return false;
+
+            var cameraTransform = camera.transform;
+            if (cameraTransform.rotation != Quaternion.identity)
+                return false;
+
+            var halfHeight = camera.orthographicSize;
+            var halfWidth = halfHeight * camera.aspect;
+            var cameraPosition = cameraTransform.position;
+            var worldPerTexel = 2f * halfHeight / height;
+
+            var p = light.transform.position;
+            var radius = light.pointLightOuterRadius;
+
+            // Area the light reads, plus a small margin for rasterization and sampling.
+            var outputMargin = k_AreaOutputMargin * worldPerTexel;
+            var output = Rect.MinMaxRect(
+                Mathf.Max(p.x - radius - outputMargin, cameraPosition.x - halfWidth),
+                Mathf.Max(p.y - radius - outputMargin, cameraPosition.y - halfHeight),
+                Mathf.Min(p.x + radius + outputMargin, cameraPosition.x + halfWidth),
+                Mathf.Min(p.y + radius + outputMargin, cameraPosition.y + halfHeight));
+
+            if (output.width <= 0 || output.height <= 0)
+                return false;
+
+            if (output.width * output.height > k_AreaMaxScreenShare * 4f * halfWidth * halfHeight)
+                return false;
+
+            var clearMargin = (k_AreaClearMargin - k_AreaOutputMargin) * worldPerTexel;
+            var clear = Rect.MinMaxRect(output.xMin - clearMargin, output.yMin - clearMargin, output.xMax + clearMargin, output.yMax + clearMargin);
+
+            if (s_UnitQuad == null)
+            {
+                s_UnitQuad = new Mesh { name = "Shadow2D Area Quad", hideFlags = HideFlags.HideAndDontSave };
+                s_UnitQuad.vertices = new[] { new Vector3(0, 0), new Vector3(0, 1), new Vector3(1, 1), new Vector3(1, 0) };
+                s_UnitQuad.uv = new[] { new Vector2(0, 0), new Vector2(0, 1), new Vector2(1, 1), new Vector2(1, 0) };
+                s_UnitQuad.triangles = new[] { 0, 1, 2, 0, 2, 3 };
+                s_UnitQuad.UploadMeshData(true);
+            }
+
+            // Halfway between the clip planes, so the quads are never clipped.
+            var z = cameraPosition.z + 0.5f * (camera.nearClipPlane + camera.farClipPlane);
+            outputMatrix = Matrix4x4.TRS(new Vector3(output.xMin, output.yMin, z), Quaternion.identity, new Vector3(output.width, output.height, 1));
+            clearMatrix = Matrix4x4.TRS(new Vector3(clear.xMin, clear.yMin, z), Quaternion.identity, new Vector3(clear.width, clear.height, 1));
+            return true;
         }
 
         private static void ExcludeSilhouettes(Renderer2DData rendererData, CommandBuffer cmdBuffer, int layerToRender, int groupIndex)

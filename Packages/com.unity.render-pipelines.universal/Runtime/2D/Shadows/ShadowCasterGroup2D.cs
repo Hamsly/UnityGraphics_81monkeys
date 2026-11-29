@@ -12,6 +12,10 @@ namespace UnityEngine.Rendering.Universal
         internal int m_ShadowGroup;
         List<ShadowCaster2D> m_ShadowCasters;
 
+        // Anterra fork: changes whenever a caster joins or leaves the group.
+        internal int m_MembersVersion;
+        internal List<ShadowCaster2D> members => m_ShadowCasters;
+
         private bool hasDoneInit = false;
 
         protected void Awake()
@@ -26,6 +30,7 @@ namespace UnityEngine.Rendering.Universal
             AssertLists();
 
             m_ShadowCasters.Add(shadowCaster2D);
+            m_MembersVersion++;
 
             shadowCaster2D.m_ShadowGroup = m_ShadowGroup;
             shadowCaster2D.ForceUpdate();
@@ -36,6 +41,7 @@ namespace UnityEngine.Rendering.Universal
             if (m_ShadowCasters == null) return;
 
             m_ShadowCasters.Remove(shadowCaster2D);
+            m_MembersVersion++;
 
             shadowCaster2D.m_ShadowGroup = nextGroupID++;
             shadowCaster2D.ForceUpdate();

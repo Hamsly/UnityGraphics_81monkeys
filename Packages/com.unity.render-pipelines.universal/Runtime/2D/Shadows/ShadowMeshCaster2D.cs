@@ -177,7 +177,7 @@ namespace UnityEngine.Rendering.Universal
 
             cmdBuffer.SetGlobalFloat(k_ShadowHeightID, ShadowHeight);
             cmdBuffer.SetGlobalVector(k_ShadowCenterID, shadowPosition);
-            cmdBuffer.DrawMesh(mesh, Transform.localToWorldMatrix, material,0,-1,null);
+            cmdBuffer.DrawMesh(mesh, Transform.localToWorldMatrix, material,0,0,null);
             //cmdBuffer.DrawMesh(mesh, Transform.localToWorldMatrix, material,0,-1, materialPropertyBlock);
         }
 

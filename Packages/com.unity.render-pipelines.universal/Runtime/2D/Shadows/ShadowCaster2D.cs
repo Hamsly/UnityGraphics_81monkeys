@@ -45,6 +45,18 @@ namespace UnityEngine.Rendering.Universal
 
         private bool forceUpdate = false;
 
+        // Anterra fork: GameObject.isStatic is always false in a player, so ShadowCaster2DProcessScene stores the
+        // static flag in the scene when it is built (and when it is loaded in Play Mode).
+        [SerializeField, HideInInspector] internal bool m_StaticWhenBuilt;
+
+        // Position in ShadowCaster2DUpdater's list, -1 when not updated.
+        internal int m_UpdaterIndex = -1;
+        private bool m_Started;
+
+        // Position the cached bounds were computed for. NaN forces the first computation.
+        private float m_BoundsPositionX = float.NaN;
+        private float m_BoundsPositionY = float.NaN;
+
         protected Rect m_Bounds;
 
         protected float radius = 0;
@@ -126,6 +138,23 @@ namespace UnityEngine.Rendering.Universal
             }
         }
 
+        // Anterra fork: used by the static mesh batches of CompositeShadowCaster2D.
+        internal bool isStaticCaster => isStatic;
+        internal Vector3 shadowCenter => shadowPosition;
+
+        /// <summary>
+        /// Anterra fork: marks a caster created at runtime as static. GameObject.isStatic can't be set in a player.
+        /// Must be called before the caster's first frame (Start), when it registers as static or dynamic.
+        /// </summary>
+        internal void MarkStatic()
+        {
+            if (m_Started)
+                return;
+
+            m_StaticWhenBuilt = true;
+            isStatic = true;
+        }
+
         public Renderer2DData.ShadowMaterialTypes materialType
         {
             get => m_materialType;
@@ -175,9 +204,16 @@ namespace UnityEngine.Rendering.Universal
 
             m_ShadowCasterGroup = null;
 
-            isStatic = gameObject.isStatic;
+            isStatic = m_StaticWhenBuilt || gameObject.isStatic;
 
+            // Unity sends Update only after Start, so the first registration happens in Start.
+            if (m_Started)
+                ShadowCaster2DUpdater.Add(this);
+        }
 
+        protected void OnDisable()
+        {
+            ShadowCaster2DUpdater.Remove(this);
         }
 
         protected void Start()
@@ -197,12 +233,16 @@ namespace UnityEngine.Rendering.Universal
             {
                 ShadowCasterGroup2DManager.RegisterPersistentShadow(this);
             }
+
+            m_Started = true;
+            ShadowCaster2DUpdater.Add(this);
         }
 
 
         protected void OnDestroy()
         {
-            if (!gameObject.isStatic)
+            // Must match the list Start registered with (GameObject.isStatic is false in a player).
+            if (!isStatic)
             {
                 ShadowCasterGroup2DManager.UnregisterDynamicShadow(this);
             }
@@ -222,13 +262,30 @@ namespace UnityEngine.Rendering.Universal
 
         }
 
+        /// <summary>
+        /// Called every frame, before the throttled update. Anterra fork: replaces overriding Update.
+        /// </summary>
+        protected virtual void OnFrameUpdate()
+        {
+        }
+
+        /// <summary>
+        /// Called every frame after all LateUpdate scripts. Anterra fork: replaces overriding LateUpdate.
+        /// </summary>
+        protected virtual void OnLateUpdate()
+        {
+        }
+
         public void ForceUpdate()
         {
             forceUpdate = true;
         }
 
-        public void Update()
+        // Called by ShadowCaster2DUpdater in the Update phase, after all Update scripts.
+        internal void DoUpdate()
         {
+            OnFrameUpdate();
+
             if (!forceUpdate)
             {
                 if (isStatic) return;
@@ -275,16 +332,29 @@ namespace UnityEngine.Rendering.Universal
             }
         }
 
-        protected virtual void LateUpdate()
+        // Called by ShadowCaster2DUpdater in the PreLateUpdate phase, after all LateUpdate scripts, with the
+        // caster's position read by its job.
+        internal void DoLateUpdate(Vector2 position)
         {
+            OnLateUpdate();
+
             if (isStatic) return;
-            UpdateCachedBounds();
+
+            // Bounds only depend on the position, so skip the update while the caster stands still.
+            if (position.x != m_BoundsPositionX || position.y != m_BoundsPositionY)
+                UpdateCachedBounds(position);
         }
 
         private void UpdateCachedBounds()
         {
             if (_cachedTransform == null) return;
-            var p = _cachedTransform.position;
+            UpdateCachedBounds(_cachedTransform.position);
+        }
+
+        private void UpdateCachedBounds(Vector2 p)
+        {
+            m_BoundsPositionX = p.x;
+            m_BoundsPositionY = p.y;
 
             this.XMin = m_Bounds.x + p.x;
             this.YMin = m_Bounds.y + p.y;
