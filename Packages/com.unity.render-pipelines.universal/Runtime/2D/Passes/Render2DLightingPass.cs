@@ -229,6 +229,7 @@ namespace UnityEngine.Rendering.Universal.CompatibilityMode
                     depthAttachmentHandle, RenderBufferLoadAction.Load, initialStoreAction,
                     ClearFlag.None, Color.clear);
 
+                var copiedSortingLayerInLastBatch = false;
                 for (var i = startIndex; i < startIndex + batchesDrawn; i++)
                 {
                     using (new ProfilingScope(cmd, m_ProfilingDrawLayerBatch))
@@ -282,6 +283,7 @@ namespace UnityEngine.Rendering.Universal.CompatibilityMode
                             if (cameraSortingLayerBoundsIndex >= layerBatch.layerRange.lowerBound && cameraSortingLayerBoundsIndex <= layerBatch.layerRange.upperBound)
                             {
                                 CopyCameraSortingLayerRenderTexture(context, renderingData, copyStoreAction);
+                                copiedSortingLayerInLastBatch = i == startIndex + batchesDrawn - 1;
                             }
                         }
 
@@ -305,6 +307,11 @@ namespace UnityEngine.Rendering.Universal.CompatibilityMode
                         }
                     }
                 }
+
+                // Anterra fork: copy the camera sorting layer texture again once every layer has been drawn, so effects rendered
+                // after the 2D renderer (rain distortion, water) and the next frame's early layers see the complete image.
+                if (m_Renderer2DData.useCameraSortingLayerTexture && batchesDrawn > 0 && !copiedSortingLayerInLastBatch)
+                    CopyCameraSortingLayerRenderTexture(context, renderingData, msaaEnabled ? RenderBufferStoreAction.StoreAndResolve : RenderBufferStoreAction.Store);
             }
 
             for (var i = startIndex; i < startIndex + batchesDrawn; ++i)
@@ -369,13 +376,15 @@ namespace UnityEngine.Rendering.Universal.CompatibilityMode
 
                 var desc = this.GetBlendStyleRenderTextureDesc(renderingData);
 
-                ShadowRendering.CallOnBeforeRender(renderingData.cameraData.camera, m_Renderer2DData.lightCullResult);
+                ShadowRendering.PrepareShadows(renderingData.cameraData.camera);
 
                 var layerBatches = LayerUtility.CalculateBatches(m_Renderer2DData, out var batchCount);
                 var batchesDrawn = 0;
 
                 for (var i = 0; i < batchCount; i += batchesDrawn)
                     batchesDrawn = DrawLayerBatches(layerBatches, batchCount, i, cmd, context, ref renderingData, ref normalsDrawSettings, ref combinedDrawSettings, ref desc);
+
+                ShadowRendering.ReleaseWorkingTexture(cmd);
 
                 RendererLighting.DisableAllKeywords(CommandBufferHelpers.GetRasterCommandBuffer(cmd));
                 context.ExecuteCommandBuffer(cmd);

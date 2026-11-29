@@ -97,7 +97,7 @@ namespace UnityEditor.Rendering.Universal
                 }
 
                 // Get the shadows
-                var visibleShadows = lightCullResult.visibleShadows.SelectMany(x => x.GetShadowCasters());
+                var visibleShadows = ShadowCasterGroup2DManager.ShadowCastersCulled;
                 foreach (var shadowCaster in visibleShadows)
                 {
                     if (shadowCaster.IsShadowedLayer(batch.startLayerID))
@@ -482,7 +482,7 @@ namespace UnityEditor.Rendering.Universal
 
             if (lightCullResult.IsGameView())
             {
-                var visibleShadows = lightCullResult.visibleShadows.SelectMany(x => x.GetShadowCasters()).ToList();
+                var visibleShadows = ShadowCasterGroup2DManager.ShadowCastersCulled.ToList();
 
                 isDirty |= totalLightCount != lightCullResult.visibleLights.Count();
                 isDirty |= totalShadowCount != visibleShadows.Count();
@@ -510,7 +510,7 @@ namespace UnityEditor.Rendering.Universal
 
             if (lightCullResult != null)
             {
-                var visibleShadows = lightCullResult.visibleShadows.SelectMany(x => x.GetShadowCasters());
+                var visibleShadows = ShadowCasterGroup2DManager.ShadowCastersCulled;
 
                 totalLightCount = lightCullResult.visibleLights.Count();
                 totalShadowCount = visibleShadows.Count();

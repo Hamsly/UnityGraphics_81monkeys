@@ -65,6 +65,46 @@ namespace UnityEngine.Rendering.Universal
             set => this.SetValueAndNotify(ref m_GeometryUnshadowShader, value, nameof(m_GeometryUnshadowShader));
         }
 
+        // ---- Custom shadow system (Anterra fork) ----
+        [SerializeField, ResourcePath("Shaders/2D/ShadowMeshGroup2D.shader")]
+        Shader m_ShadowMeshGroupShader;
+        internal Shader shadowMeshGroupShader
+        {
+            get => m_ShadowMeshGroupShader;
+            set => this.SetValueAndNotify(ref m_ShadowMeshGroupShader, value, nameof(m_ShadowMeshGroupShader));
+        }
+
+        [SerializeField, ResourcePath("Shaders/2D/ShadowSpriteGroup2D.shader")]
+        Shader m_ShadowSpriteGroupShader;
+        internal Shader shadowSpriteGroupShader
+        {
+            get => m_ShadowSpriteGroupShader;
+            set => this.SetValueAndNotify(ref m_ShadowSpriteGroupShader, value, nameof(m_ShadowSpriteGroupShader));
+        }
+
+        [SerializeField, ResourcePath("Shaders/2D/ShadowSpriteBasicGroup2D.shader")]
+        Shader m_ShadowSpriteSimpleGroupShader;
+        internal Shader shadowSpriteSimpleGroupShader
+        {
+            get => m_ShadowSpriteSimpleGroupShader;
+            set => this.SetValueAndNotify(ref m_ShadowSpriteSimpleGroupShader, value, nameof(m_ShadowSpriteSimpleGroupShader));
+        }
+
+        [SerializeField, ResourcePath("Shaders/2D/Shadow2DRemoveSelf.shader")]
+        Shader m_RemoveSelfShadowShader;
+        internal Shader removeSelfShadowShader
+        {
+            get => m_RemoveSelfShadowShader;
+            set => this.SetValueAndNotify(ref m_RemoveSelfShadowShader, value, nameof(m_RemoveSelfShadowShader));
+        }
+
+        [SerializeField, ResourcePath("Shaders/2D/ShadowPostRender.shader")]
+        Shader m_PostRenderShadowShader;
+        internal Shader postRenderShadowShader
+        {
+            get => m_PostRenderShadowShader;
+            set => this.SetValueAndNotify(ref m_PostRenderShadowShader, value, nameof(m_PostRenderShadowShader));
+        }
 #if URP_COMPATIBILITY_MODE
         [SerializeField, ResourcePath("Runtime/2D/Data/Textures/FalloffLookupTexture.png")]
         [HideInInspector]

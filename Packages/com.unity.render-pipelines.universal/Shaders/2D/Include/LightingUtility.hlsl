@@ -1,3 +1,6 @@
+#ifndef URP_2D_LIGHTING_UTILITY_INCLUDED
+#define URP_2D_LIGHTING_UTILITY_INCLUDED
+
 // Must match: LightBatch.isBatchingSupported
 #define USE_STRUCTURED_BUFFER_FOR_LIGHT2D_DATA 0
 
@@ -58,15 +61,15 @@
 #define APPLY_SHADOWS(input, color, intensity)\
     if(intensity < 1)\
     {\
-        half4 shadowTex = SAMPLE_TEXTURE2D(_ShadowTex, sampler_ShadowTex, input.shadowUV); \
-        half shadowIntensity = 1 - max(shadowTex.r, shadowTex.g * (1 - shadowTex.b));\
+        half4 shadowTex = saturate(SAMPLE_TEXTURE2D(_ShadowTex, sampler_ShadowTex, input.shadowUV)); \
+        half shadowIntensity = 1 - (shadowTex.r * saturate(2 * (shadowTex.g - 0.5f * shadowTex.b))); \
         color.rgb = (color.rgb * shadowIntensity) + (color.rgb * intensity * (1 - shadowIntensity));\
      }
 
 #define TRANSFER_SHADOWS(output)\
     output.shadowUV = ComputeNormalizedDeviceCoordinates(output.positionCS.xyz / output.positionCS.w);
 
-#define SHAPE_LIGHT(index)\
+#define URP_DECLARE_SHAPE_LIGHT(index)\
     TEXTURE2D(_ShapeLightTexture##index);\
     SAMPLER(sampler_ShapeLightTexture##index);\
     half2 _ShapeLightBlendFactors##index;\
@@ -74,20 +77,24 @@
     half4 _ShapeLightInvertedFilter##index;
 
 #if USE_SHAPE_LIGHT_TYPE_0
-    SHAPE_LIGHT(0)
+    URP_DECLARE_SHAPE_LIGHT(0)
 #endif
 
 #if USE_SHAPE_LIGHT_TYPE_1
-    SHAPE_LIGHT(1)
+    URP_DECLARE_SHAPE_LIGHT(1)
 #endif
 
 #if USE_SHAPE_LIGHT_TYPE_2
-    SHAPE_LIGHT(2)
+    URP_DECLARE_SHAPE_LIGHT(2)
 #endif
 
 #if USE_SHAPE_LIGHT_TYPE_3
-    SHAPE_LIGHT(3)
+    URP_DECLARE_SHAPE_LIGHT(3)
 #endif
+
+// Anterra fork: the shape light variables are declared above. Shaders written for URP 11 declare them again with SHAPE_LIGHT(n),
+// so that macro now expands to nothing.
+#define SHAPE_LIGHT(index)
 
 #if !defined(USE_SHAPE_LIGHT_TYPE_0) && !defined(USE_SHAPE_LIGHT_TYPE_1) && !defined(USE_SHAPE_LIGHT_TYPE_2) && !defined(USE_SHAPE_LIGHT_TYPE_3)
 #define USE_DEFAULT_LIGHT_TYPE 1
@@ -213,3 +220,5 @@ struct PerLight2D
     #define _L2D_LIGHT_TYPE         L2DLightType
 
 #endif
+
+#endif // URP_2D_LIGHTING_UTILITY_INCLUDED

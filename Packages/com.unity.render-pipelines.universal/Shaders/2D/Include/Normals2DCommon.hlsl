@@ -18,7 +18,8 @@ Varyings CommonNormalsVertex(Attributes input)
 
     o.positionCS = TransformObjectToHClip(input.positionOS);
     o.uv = input.uv;
-    o.normalWS = TransformObjectToWorldDir(input.normal);
+    // Anterra fork: sprite normals face the camera regardless of the sprite transform.
+    o.normalWS = -GetViewForwardDir();
     o.tangentWS = TransformObjectToWorldDir(input.tangent.xyz);
     o.bitangentWS = cross(o.normalWS, o.tangentWS) * input.tangent.w;
     return o;

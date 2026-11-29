@@ -791,8 +791,7 @@ namespace UnityEngine.Rendering.Universal
                 culledLights[i].CacheValues();
             }
 
-            ShadowCasterGroup2DManager.CacheValues();
-            ShadowRendering.CallOnBeforeRender(cameraData.camera, m_Renderer2DData.lightCullResult);
+            ShadowRendering.PrepareShadows(cameraData.camera);
 
             RendererLighting.lightBatch.Reset();
         }
@@ -837,6 +836,7 @@ namespace UnityEngine.Rendering.Universal
                 m_LightPass.Render(renderGraph, frameData, m_Renderer2DData, ref m_LayerBatches[i], i);
 
             // Default Render Pass
+            var copiedSortingLayerInLastBatch = false;
             for (var i = 0; i < m_BatchCount; i++)
             {
                 if (!renderGraph.nativeRenderPassesEnabled && i == 0)
@@ -863,9 +863,15 @@ namespace UnityEngine.Rendering.Universal
                     if (cameraSortingLayerBoundsIndex >= layerBatch.layerRange.lowerBound && cameraSortingLayerBoundsIndex <= layerBatch.layerRange.upperBound)
                     {
                         m_CopyCameraSortingLayerPass.Render(renderGraph, frameData);
+                        copiedSortingLayerInLastBatch = i == m_BatchCount - 1;
                     }
                 }
             }
+
+            // Anterra fork: copy the camera sorting layer texture again once every layer has been drawn, so effects rendered
+            // after the 2D renderer (rain distortion, water) and the next frame's early layers see the complete image.
+            if (m_Renderer2DData.useCameraSortingLayerTexture && m_BatchCount > 0 && !copiedSortingLayerInLastBatch)
+                m_CopyCameraSortingLayerPass.Render(renderGraph, frameData);
 
             if (RequiresDepthCopyPass(cameraData))
                 m_CopyDepthPass?.Render(renderGraph, frameData, commonResourceData.cameraDepthTexture, commonResourceData.activeDepthTexture, true);

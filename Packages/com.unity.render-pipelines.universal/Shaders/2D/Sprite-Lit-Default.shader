@@ -6,6 +6,7 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
         _MaskTex("Mask", 2D) = "white" {}
         _NormalMap("Normal Map", 2D) = "bump" {}
         [MaterialToggle] _ZWrite("ZWrite", Float) = 0
+        _LightDodge("LightDodge", Float) = 0
 
         // Legacy properties. They're here so that materials using this shader can gracefully fallback to the legacy sprite shader.
         [HideInInspector] _Color("Tint", Color) = (1,1,1,1)
@@ -57,6 +58,7 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
             // NOTE: Do not ifdef the properties here as SRP batcher can not handle different layouts.
             CBUFFER_START(UnityPerMaterial)
                 half4 _Color;
+                half _LightDodge;
             CBUFFER_END
 
             Varyings LitVertex(Attributes input)
@@ -73,7 +75,10 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
 
             half4 LitFragment(Varyings input) : SV_Target
             {
-                return CommonLitFragment(input, input.color);
+                half4 lit = CommonLitFragment(input, input.color);
+                // Anterra fork: _LightDodge fades the lighting out and shows the unlit sprite.
+                half4 unlit = input.color * SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, input.uv);
+                return lerp(lit, unlit, saturate(_LightDodge));
             }
             ENDHLSL
         }
@@ -110,6 +115,7 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
             // NOTE: Do not ifdef the properties here as SRP batcher can not handle different layouts.
             CBUFFER_START( UnityPerMaterial )
                 half4 _Color;
+                half _LightDodge;
             CBUFFER_END
 
             Varyings NormalsRenderingVertex(Attributes input)
@@ -163,6 +169,7 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
             // NOTE: Do not ifdef the properties here as SRP batcher can not handle different layouts.
             CBUFFER_START(UnityPerMaterial)
                 half4 _Color;
+                half _LightDodge;
             CBUFFER_END
 
             Varyings UnlitVertex(Attributes input)

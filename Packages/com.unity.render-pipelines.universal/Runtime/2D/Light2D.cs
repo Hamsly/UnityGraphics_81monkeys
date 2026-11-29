@@ -195,6 +195,36 @@ namespace UnityEngine.Rendering.Universal
         Bounds m_LocalBounds;
         internal BoundingSphere boundingSphere { get; private set; }
 
+        // ---- Anterra fork additions ----
+#if UNITY_EDITOR
+        // Serialized by the previous fork. Lights that already carry version 1 have had their Z flipped once and must not flip again.
+        [SerializeField, HideInInspector] private int lightVersion = 0;
+#endif
+
+        /// <summary>
+        /// When true the light is never culled against the camera frustum.
+        /// </summary>
+        public bool lightIsPersistent = false;
+
+        /// <summary>
+        /// Position the light is drawn and shaded from. Persistent lights (sun, moon) are placed far away on Z so their
+        /// shadows project correctly, so they are drawn at the world origin instead, where the light quad is in front of the camera.
+        /// Shadow projection still uses transform.position.
+        /// </summary>
+        public Vector3 Position => lightIsPersistent ? Vector3.zero : transform.position;
+
+#if UNITY_EDITOR
+        private void OnValidate()
+        {
+            if (lightVersion == 0)
+            {
+                lightVersion = 1;
+                var p = transform.localPosition;
+                transform.localPosition = new Vector3(p.x, p.y, -p.z);
+            }
+        }
+#endif
+
         internal Mesh lightMesh
         {
             get
@@ -568,7 +598,8 @@ namespace UnityEngine.Rendering.Universal
             if (lightType == Light2D.LightType.Point)
             {
                 var scale = new Vector3(pointLightOuterRadius, pointLightOuterRadius, pointLightOuterRadius);
-                matrix = Matrix4x4.TRS(transform.position, transform.rotation, scale);
+                // Anterra fork: persistent lights (sun / moon) sit far away on Z for shadow projection, so they are drawn at the origin.
+                matrix = Matrix4x4.TRS(Position, transform.rotation, scale);
             }
             return matrix;
         }

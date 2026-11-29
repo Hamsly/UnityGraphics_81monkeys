@@ -21,7 +21,6 @@ namespace UnityEngine.Rendering.Universal
 
         public List<Light2D> lights;
         public List<int> shadowIndices;
-        public List<ShadowCasterGroup2D> shadowCasters;
 
         internal int[] activeBlendStylesIndices;
 
@@ -40,7 +39,6 @@ namespace UnityEngine.Rendering.Universal
 
             lights = new List<Light2D>();
             shadowIndices = new List<int>();
-            shadowCasters = new List<ShadowCasterGroup2D>();
         }
 
 #if URP_COMPATIBILITY_MODE
@@ -98,15 +96,9 @@ namespace UnityEngine.Rendering.Universal
                     return false;
             }
 
-            foreach (var group in lightCullResult.visibleShadows)
-            {
-                foreach (var shadowCaster in group.GetShadowCasters())
-                {
-                    // Don't batch when the layer has different shadow casters
-                    if (shadowCaster.IsShadowedLayer(layerId1) != shadowCaster.IsShadowedLayer(layerId2))
-                        return false;
-                }
-            }
+            // Don't batch when the layers are affected by different shadow casters
+            if (ShadowCasterGroup2DManager.GetShadowSignatureForLayer(layerId1) != ShadowCasterGroup2DManager.GetShadowSignatureForLayer(layerId2))
+                return false;
 
             return true;
         }

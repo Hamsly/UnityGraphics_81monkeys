@@ -103,6 +103,7 @@ namespace UnityEditor.Rendering.Universal
             public static GUIContent generalLightColor = EditorGUIUtility.TrTextContent("Color", "Adjusts this light’s color.");
             public static GUIContent generalLightIntensity = EditorGUIUtility.TrTextContent("Intensity", "Adjusts this light’s color intensity by using multiply to brighten the Sprite beyond its original color.");
             public static GUIContent generalVolumeIntensity = EditorGUIUtility.TrTextContent("Intensity", "Adjusts the intensity of this additional light volume that's additively blended on top of this light. To enable the Volumetric Shadow Strength, increase this Intensity to be greater than 0.");
+            public static GUIContent lightIsPersistent = EditorGUIUtility.TrTextContent("Persistent", "When true the light ignores camera space culling");
             public static GUIContent generalBlendStyle = EditorGUIUtility.TrTextContent("Blend Style", "Adjusts how this light blends with the Sprites on the Target Sorting Layers. Different Blend Styles can be customized in the 2D Renderer Data Asset.");
             public static GUIContent generalLightOverlapOperation = EditorGUIUtility.TrTextContent("Overlap Operation", "Determines how this light blends with the other lights either through additive or alpha blending.");
             public static GUIContent generalLightOrder = EditorGUIUtility.TrTextContent("Light Order", "Determines the relative order in which lights of the same Blend Style get rendered. Lights with lower values are rendered first.");
@@ -151,6 +152,7 @@ namespace UnityEditor.Rendering.Universal
         SerializedProperty m_LightType;
         SerializedProperty m_LightColor;
         SerializedProperty m_LightIntensity;
+        SerializedProperty m_LightIsPersistent;
         SerializedProperty m_ShadowsEnabled;
         SerializedProperty m_ShadowIntensity;
         SerializedProperty m_ShadowSoftness;
@@ -248,6 +250,7 @@ namespace UnityEditor.Rendering.Universal
             m_LightType = serializedObject.FindProperty("m_LightType");
             m_LightColor = serializedObject.FindProperty("m_Color");
             m_LightIntensity = serializedObject.FindProperty("m_Intensity");
+            m_LightIsPersistent = serializedObject.FindProperty("lightIsPersistent");
             m_ShadowsEnabled = serializedObject.FindProperty("m_ShadowsEnabled");
             m_ShadowIntensity = serializedObject.FindProperty("m_ShadowIntensity");
             m_ShadowSoftness = serializedObject.FindProperty("m_ShadowSoftness");
@@ -581,6 +584,10 @@ namespace UnityEditor.Rendering.Universal
             if (EditorGUI.EndChangeCheck())
                 m_LightIntensity.floatValue = Mathf.Max(m_LightIntensity.floatValue, 0);
 
+            EditorGUILayout.PropertyField(m_LightIsPersistent, Styles.lightIsPersistent);
+            if (m_LightIsPersistent.boolValue)
+                EditorGUILayout.HelpBox("Persistent lights are never culled. Use this option only when the light must stay active off screen.", MessageType.Warning);
+
             return meshChanged;
         }
 
@@ -852,6 +859,10 @@ namespace UnityEditor.Rendering.Universal
                 }
                 else
                 {
+                    // Anterra fork: lights sit at negative Z (height above the ground plane).
+                    if (targets.Length == 1 && ((Light2D)target).transform.position.z >= 0)
+                        EditorGUILayout.HelpBox("2D Lights do not always work as expected when above 0 on the Z axis", MessageType.Warning);
+
                     if (m_LightType.intValue != (int)Light2D.DeprecatedLightType.Parametric)
                         meshChanged = DrawLightCommon();
 
