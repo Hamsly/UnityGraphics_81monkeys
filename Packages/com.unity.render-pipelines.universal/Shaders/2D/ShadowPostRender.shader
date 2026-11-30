@@ -52,17 +52,23 @@ Shader "Hidden/Universal Render Pipeline/ShadowPostRender"
             return OUT;
         }
 
-        // Highest alpha of the 5x5 texels Blur reads. Samples at texel centers, so the bilinear sampler returns the
-        // texel itself.
-        half MaxShadowHeight(TEXTURE2D_PARAM(tex, samplerTex), float2 uv, float2 texel)
+        // Lowest alpha of the shadowed texels among the 5x5 Blur reads (r > 0), for the soft fringe outside every
+        // shadow. The fringe's strength comes from those texels, so their height applies to it, and where a low and a
+        // tall shadow meet, the fringe is the low one's. 0 (every height) when an overhead shadow is among them.
+        // Samples at texel centers, so the bilinear sampler returns the texel itself.
+        half FringeShadowHeight(TEXTURE2D_PARAM(tex, samplerTex), float2 uv, float2 texel)
         {
-            half height = 0;
+            half height = 1;
             UNITY_UNROLL
             for (int y = -2; y <= 2; y++)
             {
                 UNITY_UNROLL
                 for (int x = -2; x <= 2; x++)
-                    height = max(height, SAMPLE_TEXTURE2D_LOD(tex, samplerTex, uv + texel * float2(x, y), 0).a);
+                {
+                    const half2 s = SAMPLE_TEXTURE2D_LOD(tex, samplerTex, uv + texel * float2(x, y), 0).ra;
+                    if (s.x > 0)
+                        height = min(height, s.y);
+                }
             }
             return height;
         }
@@ -90,9 +96,15 @@ Shader "Hidden/Universal Render Pipeline/ShadowPostRender"
 
             // Alpha is the shadow height (ShadowHeight.hlsl), where 0 means every height. Averaged, the edge of a low
             // shadow (near its tip) mixes with the cleared texels around it and rounds to 0, so its soft edge would
-            // darken sprites at every height. Use the highest height the blur reads instead.
+            // darken sprites at every height. Inside a shadow keep the texel's own height; the soft fringe outside
+            // every shadow takes the height of the shadowed texels around it (FringeShadowHeight). The highest height
+            // around gave a low shadow the height of a tall one two texels away, so the player's shadow touching a
+            // wall's foot next to the wall's own shadow darkened the whole wall.
             if (_SpriteDataLighting > 0.5)
-                sum.a = MaxShadowHeight(TEXTURE2D_ARGS(tex, samplerTex), uv, texel);
+            {
+                const half4 center = SAMPLE_TEXTURE2D_LOD(tex, samplerTex, uv, 0);
+                sum.a = center.r > 0 ? center.a : FringeShadowHeight(TEXTURE2D_ARGS(tex, samplerTex), uv, texel);
+            }
 
             return sum;
         }
@@ -132,7 +144,7 @@ Shader "Hidden/Universal Render Pipeline/ShadowPostRender"
             ENDHLSL
         }
 
-        // Pass 2: clears color and stencil of a light's area in the working texture.
+        // Pass 2: clears a light's area in the working texture and its caster ID target (ShadowCasterID.hlsl).
         Pass
         {
             Cull Off
@@ -140,19 +152,13 @@ Shader "Hidden/Universal Render Pipeline/ShadowPostRender"
             ZTest Always
             Blend Off
 
-            Stencil
-            {
-                Ref 0
-                Comp Always
-                Pass Replace
-            }
-
             HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag
 
-            half4 frag(Varyings IN) : SV_TARGET
+            half4 frag(Varyings IN, out float4 casterIDs : SV_Target1) : SV_Target0
             {
+                casterIDs = 0;
                 return 0;
             }
             ENDHLSL

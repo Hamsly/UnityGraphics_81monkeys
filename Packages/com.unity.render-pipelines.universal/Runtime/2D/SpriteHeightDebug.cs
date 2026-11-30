@@ -26,6 +26,17 @@ namespace UnityEngine.Rendering.Universal
         PrepassHeight,
         /// <summary>Lighting point read back from the sprite data pre-pass texture.</summary>
         PrepassLightingPoint,
+        /// <summary>
+        /// The stencil value each pixel ends the frame with, rebuilt by redrawing the sprites with their own stencil
+        /// properties (_StencilRef, _StencilComp, _StencilPass, _zFail) and depth state.
+        /// </summary>
+        Stencil,
+        /// <summary>The shadow caster whose silhouette each pixel is, from the sprite data pre-pass.</summary>
+        SilhouetteOwners,
+        /// <summary>The shadow caster IDs of <see cref="SpriteHeightDebug.light"/>'s shadows.</summary>
+        LightCasterIDs,
+        /// <summary><see cref="SpriteHeightDebug.light"/>'s shadow texture: strength and the height it reaches.</summary>
+        LightShadow,
     }
 
     /// <summary>
@@ -56,11 +67,54 @@ namespace UnityEngine.Rendering.Universal
                     SpriteDataPrepass.Request();
                 else if (!isPrepass && wasPrepass)
                     SpriteDataPrepass.Release();
+                if (!UsesLight(s_Mode))
+                {
+                    ShadowRendering.s_DebugLight = null;
+                    ShadowRendering.ReleaseDebugCaptures();
+                }
                 UpdateSubscription();
             }
         }
 
-        internal static bool UsesPrepass(SpriteHeightDebugMode m) => m == SpriteHeightDebugMode.PrepassHeight || m == SpriteHeightDebugMode.PrepassLightingPoint;
+        internal static bool UsesPrepass(SpriteHeightDebugMode m) => m == SpriteHeightDebugMode.PrepassHeight || m == SpriteHeightDebugMode.PrepassLightingPoint || m == SpriteHeightDebugMode.SilhouetteOwners;
+
+        internal static bool UsesLight(SpriteHeightDebugMode m) => m == SpriteHeightDebugMode.LightCasterIDs || m == SpriteHeightDebugMode.LightShadow;
+
+        /// <summary>The light the light views show.</summary>
+        public static Light2D light;
+
+        /// <summary>
+        /// Sorting layer ID whose shadows the light views show (a light renders its shadows once per layer batch).
+        /// int.MinValue shows the last one rendered.
+        /// </summary>
+        public static int lightSortingLayer = int.MinValue;
+
+        /// <summary>
+        /// The light view's copy for this camera, or null when the light rendered no shadows in the camera's last render.
+        /// </summary>
+        internal static ShadowRendering.DebugCapture GetCapture(Camera camera)
+        {
+            if (camera == null || !ShadowRendering.s_DebugCaptures.TryGetValue(camera, out var capture))
+                return null;
+            return capture.casterIDs != null && capture.shadow != null ? capture : null;
+        }
+
+        /// <summary>The color the views give a shadow caster ID or stencil value (the shader's IDColor).</summary>
+        public static Color IDColor(int n)
+        {
+            static float Frac(float v) => v - Mathf.Floor(v);
+            float x = n, y = 3;
+            var p = new Vector3(Frac(x * 0.1031f), Frac(y * 0.1030f), Frac(x * 0.0973f));
+            var d = p.x * (p.y + 33.33f) + p.y * (p.x + 33.33f) + p.z * (p.z + 33.33f);
+            p += new Vector3(d, d, d);
+            return new Color(
+                0.3f + 0.7f * Frac((p.x + p.y) * p.z),
+                0.3f + 0.7f * Frac((p.x + p.z) * p.y),
+                0.3f + 0.7f * Frac((p.y + p.z) * p.x));
+        }
+
+        /// <summary>The ID the views show for a shadow caster (its shadow caster ID as an integer, 1 to 65534).</summary>
+        public static int CasterIDNumber(ShadowCaster2D caster) => (int)((uint)caster.GetShadowGroup() % 65534u + 1u);
 
         /// <summary>How strongly the view covers the frame (0 to 1).</summary>
         public static float opacity = 0.85f;
@@ -108,6 +162,13 @@ namespace UnityEngine.Rendering.Universal
             if (s_Mode == SpriteHeightDebugMode.Off)
                 return;
 
+            // ShadowRendering copies this light's textures while it renders them.
+            var showLight = UsesLight(s_Mode);
+            ShadowRendering.s_DebugLight = showLight ? light : null;
+            ShadowRendering.s_DebugLayer = lightSortingLayer;
+            if (showLight && light == null)
+                return;
+
             var wanted = camera.cameraType switch
             {
                 CameraType.Game => gameView,
@@ -132,7 +193,7 @@ namespace UnityEngine.Rendering.Universal
 
             Shader.SetGlobalVector(k_ParamsID, new Vector4(VisualMode(s_Mode), Mathf.Max(1f, maxHeight), Mathf.Max(0f, contourStep), Mathf.Max(0.01f, cellSize)));
             s_Pass.opacity = Mathf.Clamp01(opacity);
-            s_Pass.fromPrepass = UsesPrepass(s_Mode);
+            s_Pass.mode = s_Mode;
             cameraData.scriptableRenderer.EnqueuePass(s_Pass);
         }
 
@@ -151,21 +212,40 @@ namespace UnityEngine.Rendering.Universal
         private static readonly List<ShaderTagId> k_ShaderTags = new List<ShaderTagId> { new ShaderTagId("SRPDefaultUnlit"), new ShaderTagId("Universal2D") };
         private static readonly ProfilingSampler k_Sampler = new ProfilingSampler("Sprite Height Debug");
         private static readonly int k_OpacityID = Shader.PropertyToID("_SpriteHeightDebugOpacity");
+        private static readonly int k_CasterIDsID = Shader.PropertyToID("_ShadowDebugCasterIDs");
+        private static readonly int k_ShadowTexID = Shader.PropertyToID("_ShadowDebugShadowTex");
+        private static readonly int k_LightParamsID = Shader.PropertyToID("_ShadowDebugParams");
+        private static readonly int k_LightRectID = Shader.PropertyToID("_ShadowDebugLightRect");
 
         private const int k_SpritePass = 0;
         private const int k_CompositePass = 1;
         private const int k_PrepassViewPass = 2;
+        private const int k_SpriteStencilPass = 3;
+        private const int k_StencilBitPass0 = 4;
+        private const int k_LightViewPass = 12;
+        private const int k_OwnerViewPass = 13;
 
         private readonly Material m_Material;
+        private readonly MaterialPropertyBlock m_Properties = new MaterialPropertyBlock();
         private Mesh m_Quad;
         internal float opacity;
-
-        // Draw the pre-pass texture instead of the sprites.
-        internal bool fromPrepass;
+        internal SpriteHeightDebugMode mode;
 
         // Compatibility Mode targets.
         private RTHandle m_Color;
         private RTHandle m_Depth;
+
+        // What the pass draws for a mode.
+        private enum View { Sprites, Stencil, Prepass, Owners, Light }
+
+        private static View ViewOf(SpriteHeightDebugMode m) => m switch
+        {
+            SpriteHeightDebugMode.PrepassHeight or SpriteHeightDebugMode.PrepassLightingPoint => View.Prepass,
+            SpriteHeightDebugMode.Stencil => View.Stencil,
+            SpriteHeightDebugMode.SilhouetteOwners => View.Owners,
+            SpriteHeightDebugMode.LightCasterIDs or SpriteHeightDebugMode.LightShadow => View.Light,
+            _ => View.Sprites,
+        };
 
         internal SpriteHeightDebugPass(Shader shader)
         {
@@ -183,17 +263,17 @@ namespace UnityEngine.Rendering.Universal
             CoreUtils.Destroy(m_Quad);
         }
 
-        private DrawingSettings SetupDrawing(DrawingSettings drawSettings, Renderer2D renderer, Camera camera)
+        private DrawingSettings SetupDrawing(DrawingSettings drawSettings, Renderer2D renderer, Camera camera, View view)
         {
             drawSettings = SpriteDataPrepassPass.SetupDrawing(drawSettings, renderer, camera);
 
             // Keeps the properties of each sprite's own material and renderer (offset map, depth scale, stencil, z state).
             drawSettings.overrideShader = m_Material.shader;
-            drawSettings.overrideShaderPassIndex = k_SpritePass;
+            drawSettings.overrideShaderPassIndex = view == View.Stencil ? k_SpriteStencilPass : k_SpritePass;
             return drawSettings;
         }
 
-        // A world space quad covering the camera, so the pre-pass view knows each pixel's world position.
+        // A world space quad covering the camera, so the full screen views know each pixel's world position.
         private Matrix4x4 GetCameraQuad(Camera camera)
         {
             if (m_Quad == null)
@@ -211,12 +291,38 @@ namespace UnityEngine.Rendering.Universal
             return Matrix4x4.TRS(new Vector3(p.x - halfWidth, p.y - halfHeight, z), Quaternion.identity, new Vector3(2 * halfWidth, 2 * halfHeight, 1));
         }
 
+        // Light view properties from the light's copies. False when the light rendered no shadows for this camera render.
+        // Called when the pass runs, after the shadow passes of the same camera render.
+        private static bool SetLightProperties(MaterialPropertyBlock properties, Camera camera, int targetWidth, bool hasOwners)
+        {
+            var capture = SpriteHeightDebug.GetCapture(camera);
+            if (capture == null || capture.version != ShadowRendering.s_PrepareVersion)
+                return false;
+
+            properties.SetTexture(k_CasterIDsID, capture.casterIDs);
+            properties.SetTexture(k_ShadowTexID, capture.shadow);
+            properties.SetVector(k_LightParamsID, new Vector4((float)capture.casterIDs.width / Mathf.Max(1, targetWidth), hasOwners ? 1 : 0, capture.areaOnly ? 1 : 0, 0));
+            properties.SetVector(k_LightRectID, capture.lightRect);
+            return true;
+        }
+
+        private void DrawStencilBits(RasterCommandBuffer cmd, Matrix4x4 quadMatrix)
+        {
+            for (var bit = 0; bit < 8; bit++)
+                cmd.DrawMesh(m_Quad, quadMatrix, m_Material, 0, k_StencilBitPass0 + bit);
+        }
+
         private class PassData
         {
+            internal SpriteHeightDebugPass pass;
+            internal View view;
             internal RendererListHandle rendererList;
             internal Mesh quad;
             internal Matrix4x4 quadMatrix;
             internal Material material;
+            internal Camera camera;
+            internal int targetWidth;
+            internal TextureHandle owners;
         }
 
         public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
@@ -233,15 +339,12 @@ namespace UnityEngine.Rendering.Universal
             if (!target.IsValid())
                 return;
 
-            var prepass = TextureHandle.nullHandle;
-            if (fromPrepass)
-            {
-                if (!frameData.Contains<SpriteDataFrameData>())
-                    return;
-                prepass = frameData.Get<SpriteDataFrameData>().texture;
-                if (!prepass.IsValid())
-                    return;
-            }
+            var view = ViewOf(mode);
+            var spriteData = frameData.Contains<SpriteDataFrameData>() ? frameData.Get<SpriteDataFrameData>() : null;
+            var prepass = spriteData?.texture ?? TextureHandle.nullHandle;
+            var owners = spriteData?.owners ?? TextureHandle.nullHandle;
+            if (view == View.Prepass && !prepass.IsValid() || view == View.Owners && !owners.IsValid())
+                return;
 
             var colorDesc = new TextureDesc(renderGraph.GetTextureDesc(target))
             {
@@ -261,11 +364,36 @@ namespace UnityEngine.Rendering.Universal
             {
                 builder.SetRenderAttachment(color, 0);
 
-                if (fromPrepass)
+                passData.pass = this;
+                passData.view = view;
+                passData.quadMatrix = GetCameraQuad(cameraData.camera);
+                passData.quad = m_Quad;
+                passData.material = m_Material;
+                passData.camera = cameraData.camera;
+                passData.targetWidth = cameraData.cameraTargetDescriptor.width;
+                passData.owners = TextureHandle.nullHandle;
+
+                if (view == View.Owners || view == View.Light)
                 {
-                    passData.quadMatrix = GetCameraQuad(cameraData.camera);
-                    passData.quad = m_Quad;
-                    passData.material = m_Material;
+                    if (owners.IsValid())
+                    {
+                        builder.UseTexture(owners);
+                        passData.owners = owners;
+                    }
+
+                    builder.SetRenderFunc((PassData data, RasterGraphContext context) =>
+                    {
+                        var properties = data.pass.m_Properties;
+                        properties.Clear();
+                        if (data.owners.IsValid())
+                            properties.SetTexture(SpriteDataPrepass.k_SpriteDataOwnerTextureID, data.owners);
+                        if (data.view == View.Light && !SetLightProperties(properties, data.camera, data.targetWidth, data.owners.IsValid()))
+                            return;
+                        context.cmd.DrawMesh(data.quad, data.quadMatrix, data.material, 0, data.view == View.Light ? k_LightViewPass : k_OwnerViewPass, properties);
+                    });
+                }
+                else if (view == View.Prepass)
+                {
                     builder.UseTexture(prepass);
                     builder.UseGlobalTexture(SpriteDataPrepass.k_SpriteDataTextureID);
                     builder.SetRenderFunc((PassData data, RasterGraphContext context) =>
@@ -278,7 +406,7 @@ namespace UnityEngine.Rendering.Universal
                     depthDesc.format = GraphicsFormat.D32_SFloat_S8_UInt;
                     var depth = renderGraph.CreateTexture(depthDesc);
 
-                    var drawSettings = SetupDrawing(RenderingUtils.CreateDrawingSettings(k_ShaderTags, renderingData, cameraData, lightData, SortingCriteria.CommonTransparent), renderer, cameraData.camera);
+                    var drawSettings = SetupDrawing(RenderingUtils.CreateDrawingSettings(k_ShaderTags, renderingData, cameraData, lightData, SortingCriteria.CommonTransparent), renderer, cameraData.camera, view);
                     var filterSettings = new FilteringSettings(RenderQueueRange.all, cameraData.camera.cullingMask);
                     passData.rendererList = renderGraph.CreateRendererList(new RendererListParams(renderingData.cullResults, drawSettings, filterSettings));
 
@@ -286,7 +414,12 @@ namespace UnityEngine.Rendering.Universal
                     // orientation as the camera color and the composite is a plain copy.
                     builder.UseRendererList(passData.rendererList);
                     builder.SetRenderAttachmentDepth(depth, AccessFlags.Write);
-                    builder.SetRenderFunc((PassData data, RasterGraphContext context) => context.cmd.DrawRendererList(data.rendererList));
+                    builder.SetRenderFunc((PassData data, RasterGraphContext context) =>
+                    {
+                        context.cmd.DrawRendererList(data.rendererList);
+                        if (data.view == View.Stencil)
+                            data.pass.DrawStencilBits(context.cmd, data.quadMatrix);
+                    });
                 }
             }
 
@@ -300,6 +433,14 @@ namespace UnityEngine.Rendering.Universal
         {
             ref var cameraData = ref renderingData.cameraData;
             if (cameraData.renderer is not Renderer2D renderer || m_Material == null)
+                return;
+
+            var view = ViewOf(mode);
+            var camera = cameraData.camera;
+
+            // The pre-pass ran earlier this camera render and left its textures set as globals.
+            var hasOwners = SpriteDataPrepass.s_OwnerCamera == camera;
+            if (view == View.Owners && !hasOwners)
                 return;
 
             var colorDesc = cameraData.cameraTargetDescriptor;
@@ -319,19 +460,35 @@ namespace UnityEngine.Rendering.Universal
             using (new ProfilingScope(cmd, k_Sampler))
             {
                 CoreUtils.SetRenderTarget(cmd, m_Color, m_Depth, ClearFlag.All, Color.clear);
+                var quadMatrix = GetCameraQuad(camera);
 
-                if (fromPrepass)
+                switch (view)
                 {
-                    // The pre-pass ran earlier this frame and left _SpriteDataTexture set.
-                    var quadMatrix = GetCameraQuad(cameraData.camera);
-                    cmd.DrawMesh(m_Quad, quadMatrix, m_Material, 0, k_PrepassViewPass);
-                }
-                else
-                {
-                    var drawSettings = SetupDrawing(CreateDrawingSettings(k_ShaderTags, ref renderingData, SortingCriteria.CommonTransparent), renderer, cameraData.camera);
-                    var filterSettings = new FilteringSettings(RenderQueueRange.all, cameraData.camera.cullingMask);
-                    var listParams = new RendererListParams(renderingData.cullResults, drawSettings, filterSettings);
-                    cmd.DrawRendererList(context.CreateRendererList(ref listParams));
+                    case View.Prepass:
+                        cmd.DrawMesh(m_Quad, quadMatrix, m_Material, 0, k_PrepassViewPass);
+                        break;
+
+                    case View.Owners:
+                        cmd.DrawMesh(m_Quad, quadMatrix, m_Material, 0, k_OwnerViewPass);
+                        break;
+
+                    case View.Light:
+                        m_Properties.Clear();
+                        if (SetLightProperties(m_Properties, camera, cameraData.cameraTargetDescriptor.width, hasOwners))
+                            cmd.DrawMesh(m_Quad, quadMatrix, m_Material, 0, k_LightViewPass, m_Properties);
+                        break;
+
+                    default:
+                    {
+                        var drawSettings = SetupDrawing(CreateDrawingSettings(k_ShaderTags, ref renderingData, SortingCriteria.CommonTransparent), renderer, camera, view);
+                        var filterSettings = new FilteringSettings(RenderQueueRange.all, camera.cullingMask);
+                        var listParams = new RendererListParams(renderingData.cullResults, drawSettings, filterSettings);
+                        cmd.DrawRendererList(context.CreateRendererList(ref listParams));
+                        if (view == View.Stencil)
+                            for (var bit = 0; bit < 8; bit++)
+                                cmd.DrawMesh(m_Quad, quadMatrix, m_Material, 0, k_StencilBitPass0 + bit);
+                        break;
+                    }
                 }
 
                 m_Material.SetFloat(k_OpacityID, opacity);

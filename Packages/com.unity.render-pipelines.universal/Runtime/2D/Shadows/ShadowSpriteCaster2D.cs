@@ -50,9 +50,26 @@ namespace UnityEngine.Rendering.Universal
                 {
                     m_Texture = value;
                     m_Size = m_Texture.texelSize;
+                    StaticShadowBatches.Invalidate(this);
                 }
             }
             get { return m_Texture; }
+        }
+
+        /// <summary>
+        /// Anterra fork: the values a StaticShadowBatches sprite batch draws this caster with, the same ones
+        /// CastShadows sets. False for casters that can't be batched (flat, or reoriented for each light).
+        /// </summary>
+        internal bool TryGetStaticBatchInfo(out Texture2D shadowTexture, out Vector4 shadowInfo)
+        {
+            shadowTexture = m_Texture;
+            shadowInfo = default;
+            if (m_SpriteCasterType != SpriteCasterType.Standing || m_ReorientPerLight || m_Texture == null ||
+                materialType != Renderer2DData.ShadowMaterialTypes.SpriteShadow)
+                return false;
+
+            shadowInfo = new Vector4(m_Size.x, m_Size.y * (1f - m_basePoint), m_Direction * Mathf.Deg2Rad, m_basePoint);
+            return true;
         }
         private new void Awake()
         {
@@ -227,7 +244,7 @@ namespace UnityEngine.Rendering.Universal
 
             if (m_SpriteCasterType == SpriteCasterType.Standing)
             {
-                cmdBuffer.DrawProcedural(transform.localToWorldMatrix,material,-1,MeshTopology.Points,1);
+                cmdBuffer.DrawProcedural(transform.localToWorldMatrix,material,0,MeshTopology.Points,1);
             }
             else
             {
@@ -236,7 +253,7 @@ namespace UnityEngine.Rendering.Universal
                     GenerateMesh(m_Size, dir, ref m_Mesh);
                 }
 
-                cmdBuffer.DrawMesh(m_Mesh, transform.localToWorldMatrix, material,0,-1);
+                cmdBuffer.DrawMesh(m_Mesh, transform.localToWorldMatrix, material,0,0);
             }
         }
 

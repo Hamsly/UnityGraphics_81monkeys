@@ -3,7 +3,6 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
     Properties
     {
         _MainTex("Texture", 2D) = "white" {}
-        _ShadowStencilGroup("__ShadowStencilGroup", Float) = 1.0
     }
 
     SubShader
@@ -11,21 +10,14 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
         Tags { "RenderType"="Opaque" }
 
         Cull Off
-        // Anterra fork: alpha keeps the highest shadow height (see ShadowHeight.hlsl).
-        BlendOp Add, Max
+        // Anterra fork: Max keeps the highest shadow height in alpha (ShadowHeight.hlsl) and the caster ID range in
+        // the second target (ShadowCasterID.hlsl), and stops overlapping shadows from adding up.
+        BlendOp Max
         Blend One One
         ZWrite Off
 
         Pass
         {
-            Stencil
-            {
-                Ref [_ShadowStencilGroup]
-                Comp NotEqual
-                Pass Replace
-                Fail Keep
-            }
-
             HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag
@@ -33,6 +25,7 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ShadowsShared.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/ShadowHeight.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/ShadowCasterID.hlsl"
 
             struct Attributes
             {
@@ -52,7 +45,6 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
 
             sampler2D _MainTex;
             float4 _MainTex_ST;
-            uint _ShadowStencilGroup;
 
 
             //uniform sampler2D _ShadowImage;
@@ -99,7 +91,7 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
                 return o;
             }
 
-            float4 frag (Varyings i) : SV_Target
+            float4 frag (Varyings i, out float4 casterID : SV_Target1) : SV_Target0
             {
                 clip(i.color.r - 1);
                 float4 main = tex2D(_MainTex, i.uv);
@@ -108,6 +100,7 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
                 clip(aa - 0.1);
                 col.g = main.a * col.g * aa;
                 col.r = aa;
+                casterID = EncodeShadowCasterID(_ShadowCasterID);
                 return col;
             }
             ENDHLSL
@@ -115,14 +108,6 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
         /*
         Pass
         {
-            Stencil
-            {
-                Ref [_ShadowStencilGroup]
-                Comp NotEqual
-                Pass Replace
-                Fail Keep
-            }
-
             HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag

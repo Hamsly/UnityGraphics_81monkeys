@@ -167,6 +167,8 @@ namespace UnityEngine.Rendering.Universal
 
         private static readonly ProfilingSampler k_RemapSampler = new ProfilingSampler("Light2D Deferred Remap");
         private static readonly MaterialPropertyBlock s_RemapProperties = new MaterialPropertyBlock();
+        private static readonly ProfilingSampler k_AOSampler = new ProfilingSampler("Light2D Deferred AO");
+        private static readonly MaterialPropertyBlock s_AOProperties = new MaterialPropertyBlock();
 
         void InitializeRenderPass(IRasterRenderGraphBuilder builder, ContextContainer frameData, PassData passData, Renderer2DData rendererData, ref LayerBatch layerBatch, int batchIndex, bool isVolumetric = false)
         {
@@ -267,6 +269,30 @@ namespace UnityEngine.Rendering.Universal
             }
 
             AddLightPasses(graph, frameData, rendererData, ref layerBatch, batchIndex, false, LightFilter.Point, spriteData);
+
+            // Ambient occlusion (SpriteDeferredLightingSettings.ambientOcclusion) darkens all of the light.
+            var ambientOcclusion = frameData.Get<SpriteDataFrameData>().ambientOcclusion;
+            if (ambientOcclusion.IsValid())
+            {
+                var material = SpriteDeferredLighting.GetAOMaterial();
+                for (var i = 0; i < lightTextures.Length; ++i)
+                {
+                    using (var builder = graph.AddRasterRenderPass<RemapPassData>("Light2D Deferred AO", out var passData, k_AOSampler))
+                    {
+                        passData.source = ambientOcclusion;
+                        passData.material = material;
+                        passData.quad = SpriteDataPrepass.GetCameraQuad(cameraData.camera, out passData.matrix);
+
+                        builder.UseTexture(ambientOcclusion);
+                        builder.SetRenderAttachment(lightTextures[i], 0);
+                        builder.SetRenderFunc((RemapPassData data, RasterGraphContext context) =>
+                        {
+                            s_AOProperties.SetTexture(SpriteDeferredLighting.k_AOSourceID, data.source);
+                            context.cmd.DrawMesh(data.quad, data.matrix, data.material, 0, SpriteDeferredLighting.k_AOPassApply, s_AOProperties);
+                        });
+                    }
+                }
+            }
         }
 
         private static bool HasRemappedLights(ref LayerBatch layerBatch, int blendStyleIndex)

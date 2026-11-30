@@ -475,11 +475,15 @@ namespace UnityEngine.Rendering.Universal
 
             float volumeIntensity = light.volumetricEnabled ? light.volumeIntensity : 1.0f;
 
+            // Anterra fork: where the light really is, also for persistent lights (drawn at the origin, see
+            // Light2D.Position). Read by normal map lighting and by deferred sprite lighting's height effects.
+            var lightPosition = light.transform.position;
+
             if (batchingSupported)
             {
                 // Batched Params.
                 PerLight2D perLight = lightBatch.GetLight(slot);
-                perLight.Position = new float4(light.Position, light.normalMapDistance);
+                perLight.Position = new float4(lightPosition, light.normalMapDistance);
                 perLight.FalloffIntensity = light.falloffIntensity;
                 perLight.FalloffDistance = light.shapeLightFalloffSize;
                 perLight.Color = new float4(color.r, color.g, color.b, color.a);
@@ -492,7 +496,7 @@ namespace UnityEngine.Rendering.Universal
             }
             else
             {
-                cmd.SetGlobalVector(k_L2DPosition, new float4(light.Position, light.normalMapDistance));
+                cmd.SetGlobalVector(k_L2DPosition, new float4(lightPosition, light.normalMapDistance));
                 cmd.SetGlobalFloat(k_L2DFalloffIntensity, light.falloffIntensity);
                 cmd.SetGlobalFloat(k_L2DFalloffDistance, light.shapeLightFalloffSize);
                 cmd.SetGlobalColor(k_L2DColor, color);
@@ -671,6 +675,7 @@ namespace UnityEngine.Rendering.Universal
         private static readonly List<Light2D> s_RemappedLights = new List<Light2D>();
         private static readonly List<Light2D> s_PointLights = new List<Light2D>();
         private static readonly int k_RemapTempID = Shader.PropertyToID("_SpriteDataLightSourceTemp");
+        private static readonly MaterialPropertyBlock s_AOProperties = new MaterialPropertyBlock();
 
         private static void RenderLightsDeferred(IRenderPass2D pass, RenderingData renderingData, int blendStyleIndex, CommandBuffer cmd, ref LayerBatch layerBatch, RenderTargetIdentifier lightTexture, RenderTextureDescriptor desc, Camera camera)
         {
@@ -710,6 +715,17 @@ namespace UnityEngine.Rendering.Universal
             }
 
             RenderLightSet(pass, renderingData, blendStyleIndex, cmd, ref layerBatch, lightTexture, s_PointLights);
+
+            // Ambient occlusion (SpriteDeferredLightingSettings.ambientOcclusion) darkens all of the light.
+            var aoTexture = SpriteDataPrepass.s_AOTexture;
+            var aoMaterial = aoTexture != null ? SpriteDeferredLighting.GetAOMaterial() : null;
+            if (aoMaterial != null)
+            {
+                cmd.SetRenderTarget(lightTexture, RenderBufferLoadAction.Load, RenderBufferStoreAction.Store, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.DontCare);
+                s_AOProperties.SetTexture(SpriteDeferredLighting.k_AOSourceID, aoTexture.rt);
+                var aoQuad = SpriteDataPrepass.GetCameraQuad(camera, out var aoMatrix);
+                cmd.DrawMesh(aoQuad, aoMatrix, aoMaterial, 0, SpriteDeferredLighting.k_AOPassApply, s_AOProperties);
+            }
 
             s_RemappedLights.Clear();
             s_PointLights.Clear();

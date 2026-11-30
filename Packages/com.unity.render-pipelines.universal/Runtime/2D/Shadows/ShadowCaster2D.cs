@@ -103,8 +103,135 @@ namespace UnityEngine.Rendering.Universal
         /// </summary>
         public bool useRendererSilhouette
         {
-            set { m_UseRendererSilhouette = value; }
+            set
+            {
+                m_UseRendererSilhouette = value;
+                ApplySilhouetteUserValue();
+            }
             get { return m_UseRendererSilhouette && HasSilhouettedRenderer; }
+        }
+
+        // Anterra fork: the silhouetted renderers carry the caster's shadow caster ID as their shader user value, which
+        // the sprite data passes write to _SpriteDataOwnerTexture (SpriteDataOwner in SpriteData.hlsl). With that
+        // texture ShadowRendering removes every such caster's own shadow in one full screen draw per light.
+        private uint m_SilhouetteUserValue;
+        private bool m_SilhouetteUserValueSet;
+        private int m_OwnerCheckVersion = -1;
+        private bool m_OwnerSilhouette;
+        private static readonly Dictionary<Shader, bool> s_HasDataPass = new Dictionary<Shader, bool>();
+
+        // False for casters whose silhouettes are drawn with their own materials.
+        protected virtual bool supportsOwnerSilhouette => true;
+
+        private uint desiredSilhouetteUserValue => isActiveAndEnabled && supportsOwnerSilhouette && useRendererSilhouette
+            ? (uint)GetShadowGroup() % 65534u + 1u
+            : 0u;
+
+        private static bool TryGetShaderUserValue(Renderer renderer, out uint value)
+        {
+            switch (renderer)
+            {
+                case SpriteRenderer spriteRenderer: value = UnityEngine.U2D.SpriteRendererDataAccessExtensions.GetShaderUserValue(spriteRenderer); return true;
+                case MeshRenderer meshRenderer: value = meshRenderer.GetShaderUserValue(); return true;
+                case SkinnedMeshRenderer skinnedMeshRenderer: value = skinnedMeshRenderer.GetShaderUserValue(); return true;
+                case UnityEngine.Tilemaps.TilemapRenderer tilemapRenderer: value = tilemapRenderer.GetShaderUserValue(); return true;
+                default: value = 0; return false;
+            }
+        }
+
+        private static void SetShaderUserValue(Renderer renderer, uint value)
+        {
+            switch (renderer)
+            {
+                case SpriteRenderer spriteRenderer: UnityEngine.U2D.SpriteRendererDataAccessExtensions.SetShaderUserValue(spriteRenderer, value); break;
+                case MeshRenderer meshRenderer: meshRenderer.SetShaderUserValue(value); break;
+                case SkinnedMeshRenderer skinnedMeshRenderer: skinnedMeshRenderer.SetShaderUserValue(value); break;
+                case UnityEngine.Tilemaps.TilemapRenderer tilemapRenderer: tilemapRenderer.SetShaderUserValue(value); break;
+            }
+        }
+
+        /// <summary>
+        /// Writes the caster ID to the silhouetted renderers (0 when the caster is off). A renderer that already holds
+        /// another caster's ID keeps it, and this caster then draws its silhouettes itself (UsesOwnerSilhouette).
+        /// </summary>
+        private void ApplySilhouetteUserValue()
+        {
+            var value = desiredSilhouetteUserValue;
+            var renderers = m_SilhouettedRenderers;
+            var allSet = value != 0;
+
+            if (renderers != null)
+            {
+                foreach (var renderer in renderers)
+                {
+                    if (renderer == null)
+                        continue;
+
+                    if (!TryGetShaderUserValue(renderer, out var current))
+                    {
+                        allSet = false;
+                        continue;
+                    }
+
+                    if (current == value)
+                        continue;
+
+                    // Only change values this caster wrote, or that nobody did.
+                    if (current != 0 && current != m_SilhouetteUserValue)
+                    {
+                        allSet = false;
+                        continue;
+                    }
+
+                    SetShaderUserValue(renderer, value);
+                }
+            }
+
+            m_SilhouetteUserValue = value;
+            m_SilhouetteUserValueSet = allSet;
+        }
+
+        /// <summary>
+        /// True if every silhouetted renderer writes this caster's ID to _SpriteDataOwnerTexture, so its silhouettes
+        /// don't need to be drawn. Checked once per <paramref name="version"/> (camera render), as materials can change.
+        /// </summary>
+        internal bool UsesOwnerSilhouette(int version)
+        {
+            if (m_OwnerCheckVersion == version)
+                return m_OwnerSilhouette;
+
+            m_OwnerCheckVersion = version;
+
+            if (m_SilhouetteUserValue != desiredSilhouetteUserValue)
+                ApplySilhouetteUserValue();
+
+            m_OwnerSilhouette = m_SilhouetteUserValueSet && SilhouettesHaveDataPass();
+            return m_OwnerSilhouette;
+        }
+
+        private bool SilhouettesHaveDataPass()
+        {
+            foreach (var renderer in m_SilhouettedRenderers)
+            {
+                if (renderer == null)
+                    continue;
+
+                var material = renderer.sharedMaterial;
+                if (material == null)
+                    return false;
+
+                var shader = material.shader;
+                if (!s_HasDataPass.TryGetValue(shader, out var hasPass))
+                {
+                    hasPass = material.FindPass("SpriteData") >= 0;
+                    s_HasDataPass[shader] = hasPass;
+                }
+
+                if (!hasPass)
+                    return false;
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -112,7 +239,12 @@ namespace UnityEngine.Rendering.Universal
         /// </summary>
         public bool CastsShadows
         {
-            set { m_CastsShadows = value; }
+            set
+            {
+                if (m_CastsShadows != value)
+                    StaticShadowBatches.Invalidate(this);
+                m_CastsShadows = value;
+            }
             get { return m_CastsShadows; }
         }
 
@@ -126,6 +258,7 @@ namespace UnityEngine.Rendering.Universal
             {
                 Array.Resize(ref m_SilhouettedRenderers, m_SilhouettedRenderers.Length + 1);
                 m_SilhouettedRenderers[m_SilhouettedRenderers.Length - 1] = renderer;
+                ApplySilhouetteUserValue();
             }
         }
 
@@ -138,7 +271,7 @@ namespace UnityEngine.Rendering.Universal
             }
         }
 
-        // Anterra fork: used by the static mesh batches of CompositeShadowCaster2D.
+        // Anterra fork: used by StaticShadowBatches.
         internal bool isStaticCaster => isStatic;
         internal Vector3 shadowCenter => shadowPosition;
 
@@ -206,6 +339,8 @@ namespace UnityEngine.Rendering.Universal
 
             isStatic = m_StaticWhenBuilt || gameObject.isStatic;
 
+            ApplySilhouetteUserValue();
+
             // Unity sends Update only after Start, so the first registration happens in Start. Static casters are
             // only registered while a forced update is pending.
             if (m_Started && (!isStatic || forceUpdate))
@@ -215,6 +350,8 @@ namespace UnityEngine.Rendering.Universal
         protected void OnDisable()
         {
             ShadowCaster2DUpdater.Remove(this);
+            StaticShadowBatches.Invalidate(this);
+            ApplySilhouetteUserValue();
         }
 
         protected void Start()
@@ -243,6 +380,8 @@ namespace UnityEngine.Rendering.Universal
 
         protected void OnDestroy()
         {
+            StaticShadowBatches.Invalidate(this);
+
             // Must match the list Start registered with (GameObject.isStatic is false in a player).
             if (!isStatic)
             {
@@ -281,6 +420,10 @@ namespace UnityEngine.Rendering.Universal
         public void ForceUpdate()
         {
             forceUpdate = true;
+            StaticShadowBatches.Invalidate(this);
+
+            // The shadow group (and so the caster ID) may have changed.
+            ApplySilhouetteUserValue();
 
             // Anterra fork: static casters only stay in the updater until their forced update has run.
             if (isStatic && m_Started && isActiveAndEnabled)

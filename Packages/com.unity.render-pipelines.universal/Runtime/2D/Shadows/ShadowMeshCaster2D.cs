@@ -36,6 +36,7 @@ namespace UnityEngine.Rendering.Universal
             set
             {
                 m_Height = value;
+                StaticShadowBatches.Invalidate(this);
                 //materialPropertyBlock.SetFloat(k_ShadowHeightID,m_Height);
             }
             get => m_Height;
@@ -116,12 +117,14 @@ namespace UnityEngine.Rendering.Universal
                 ShadowUtility.GenerateShadowMesh(m_Mesh, m_ShapePath);
 
                 RecalculateBounds();
+                StaticShadowBatches.Invalidate(this);
             }
         }
 
         public void SetMesh(Mesh mesh)
         {
             m_Mesh = mesh;
+            StaticShadowBatches.Invalidate(this);
         }
 
         private void RecalculateBounds()

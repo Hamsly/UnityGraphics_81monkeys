@@ -12,7 +12,6 @@ namespace UnityEngine.Rendering.Universal
     internal static class ShadowRendering
     {
         private static readonly int k_LightPosID = Shader.PropertyToID("_LightPos");
-        private static readonly int k_ShadowStencilGroupID = Shader.PropertyToID("_ShadowStencilGroup");
         private static readonly int k_ShadowTexID = Shader.PropertyToID("_ShadowTex");
 
         private static readonly int k_MainTex_TexelSize = Shader.PropertyToID("_MainTex_TexelSize");
@@ -20,19 +19,24 @@ namespace UnityEngine.Rendering.Universal
 
         private const float k_BlurStrength_Value = 2;
 
-        // Anterra fork: stencil values 1..239 go to shadow groups in draw order (wrapping around). The top values are
-        // reserved for ShadowCustomCaster2D: its materials are also driven by game scripts every frame, so they can't
-        // be swapped for one copy per group, and each custom caster keeps a fixed value instead.
-        internal const int k_CustomCasterStencilValues = 16;
-        private const int k_GroupStencilValues = 255 - k_CustomCasterStencilValues;
+        // Anterra fork: shadow caster IDs replace the stencil shadow groups (see ShadowCasterID.hlsl). A second render
+        // target collects the lowest and highest caster ID of the shadows on each pixel, and a silhouette only
+        // removes the shadow where all of it is its own caster's. This doesn't depend on draw order or on a material
+        // per group, so casters of different groups can share materials and batches.
+        private static readonly int k_ShadowCasterIDID = Shader.PropertyToID("_ShadowCasterID");
+        private static readonly int k_ShadowCasterIDsID = Shader.PropertyToID("_ShadowCasterIDs");
+        private static readonly RenderTargetIdentifier[] s_WorkingTargets = new RenderTargetIdentifier[2];
+        private static GraphicsFormat s_CasterIDFormat = GraphicsFormat.None;
 
-        private static int m_WorkingTextureId;
+        /// <summary>
+        /// The shadow caster ID of a shadow group, as the shaders read it: n / 65535 with n in 1..65534.
+        /// </summary>
+        internal static float CasterID(int shadowGroup)
+        {
+            return ((uint)shadowGroup % 65534u + 1u) / 65535f;
+        }
+
         private static int[] m_RenderTargetIds = null;
-
-        // The working texture is shared by every light of a frame. It is allocated on first use
-        // and released by ReleaseWorkingTexture, instead of once per light.
-        private static bool m_WorkingTextureAllocated = false;
-        private static Vector2Int m_WorkingTextureSize;
 
         private static readonly List<ShadowCaster2D> s_LightCasters = new List<ShadowCaster2D>(128);
         private static readonly List<ShadowCaster2D> s_Silhouettes = new List<ShadowCaster2D>(128);
@@ -47,6 +51,86 @@ namespace UnityEngine.Rendering.Universal
         private const int k_PassBlurFullScreen = 0;
         private const int k_PassBlurArea = 1;
         private const int k_PassClearArea = 2;
+
+        // Shadow2DRemoveSelf pass that removes the shadows of every caster at once from _SpriteDataOwnerTexture.
+        private const int k_PassRemoveSelfOwners = 1;
+
+        // Render Graph: set by DrawShadow2DPass while it renders with the sprite data pre-pass's owner texture bound.
+        // Compatibility Mode uses SpriteDataPrepass.s_OwnerCamera instead.
+        internal static bool s_OwnerTextureBound;
+
+        // Changes with every camera render, so each caster checks its silhouette materials once per render.
+        internal static int s_PrepareVersion;
+
+        /// <summary>
+        /// Anterra fork: copies of one light's caster ID target and shadow texture, for SpriteHeightDebug's light views.
+        /// </summary>
+        internal sealed class DebugCapture
+        {
+            internal RenderTexture casterIDs;
+            internal RenderTexture shadow;
+            internal int version = -1;      // s_PrepareVersion of the camera render that wrote it
+            internal int layer;             // sorting layer the shadows were rendered for
+            internal Vector4 lightRect;     // world space square the light reads (x min, y min, x max, y max)
+            internal bool areaOnly;         // only the light's square was cleared, so the rest is stale
+
+            // The casters the light drew, for the window's legend.
+            internal readonly List<ShadowCaster2D> casters = new List<ShadowCaster2D>();
+            internal void Release()
+            {
+                CoreUtils.Destroy(casterIDs);
+                CoreUtils.Destroy(shadow);
+                casterIDs = shadow = null;
+            }
+        }
+
+        // The light SpriteHeightDebug captures, or null. Set by SpriteHeightDebug for each camera render.
+        internal static Light2D s_DebugLight;
+
+        // Sorting layer ID to capture, or int.MinValue for any (the last one rendered wins).
+        internal static int s_DebugLayer = int.MinValue;
+
+        internal static readonly Dictionary<Camera, DebugCapture> s_DebugCaptures = new Dictionary<Camera, DebugCapture>();
+
+        internal static void ReleaseDebugCaptures()
+        {
+            foreach (var capture in s_DebugCaptures.Values)
+                capture.Release();
+            s_DebugCaptures.Clear();
+        }
+
+        private static RenderTexture EnsureCopy(RenderTexture copy, RenderTextureDescriptor descriptor, string name)
+        {
+            if (copy != null && copy.width == descriptor.width && copy.height == descriptor.height && copy.graphicsFormat == descriptor.graphicsFormat)
+                return copy;
+
+            CoreUtils.Destroy(copy);
+            copy = new RenderTexture(descriptor) { name = name, filterMode = FilterMode.Point, hideFlags = HideFlags.HideAndDontSave };
+            copy.Create();
+            return copy;
+        }
+
+        private static void CaptureForDebug(CommandBuffer cmdBuffer, Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor, int layerToRender, Vector4 lightRect, bool areaOnly, RenderTargetIdentifier shadowTexture)
+        {
+            var camera = s_Camera;
+            if (camera == null)
+                return;
+
+            if (!s_DebugCaptures.TryGetValue(camera, out var capture))
+                s_DebugCaptures[camera] = capture = new DebugCapture();
+
+            capture.casterIDs = EnsureCopy(capture.casterIDs, s_CasterIDRT.descriptor, "_ShadowDebugCasterIDs");
+            capture.shadow = EnsureCopy(capture.shadow, ShadowTextureDescriptor(rendererData, cameraDescriptor, GraphicsFormat.R8G8B8A8_UNorm), "_ShadowDebugShadowTex");
+            capture.version = s_PrepareVersion;
+            capture.layer = layerToRender;
+            capture.lightRect = lightRect;
+            capture.areaOnly = areaOnly;
+            capture.casters.Clear();
+            capture.casters.AddRange(s_LightCasters);
+
+            cmdBuffer.CopyTexture(s_CasterIDRT, capture.casterIDs);
+            cmdBuffer.Blit(shadowTexture, capture.shadow);
+        }
 
         // Texels around the light's square that are still written, and the extra texels the blur reads beyond those.
         private const float k_AreaOutputMargin = 2;
@@ -64,7 +148,7 @@ namespace UnityEngine.Rendering.Universal
                 m_RenderTargetIds = new int[maxTextureCount];
                 ShadowRendering.maxTextureCount = maxTextureCount;
 
-                m_WorkingTextureId = Shader.PropertyToID("_WorkingTexture");
+
 
                 for (int i = 0; i < maxTextureCount; i++)
                     m_RenderTargetIds[i] = Shader.PropertyToID($"ShadowTex_{i}");
@@ -77,6 +161,7 @@ namespace UnityEngine.Rendering.Universal
         public static void PrepareShadows(Camera camera)
         {
             s_Camera = camera;
+            s_PrepareVersion++;
             var cameraRect = camera.OrthographicBounds();
 
             var shadowCamera = ShadowRealm2D.Instance != null ? ShadowRealm2D.Instance.ShadowCamera : null;
@@ -102,7 +187,7 @@ namespace UnityEngine.Rendering.Universal
             if (!GatherCasters(light, layerToRender, out var lightRect))
                 return false;
 
-            CreateShadowRenderTexture(rendererData, cameraDescriptor, cmdBuffer, m_RenderTargetIds[shadowIndex], false);
+            CreateShadowRenderTexture(rendererData, cameraDescriptor, cmdBuffer, m_RenderTargetIds[shadowIndex]);
             RenderShadows(rendererData, cameraDescriptor, cmdBuffer, layerToRender, light, lightRect, new RenderTargetIdentifier(m_RenderTargetIds[shadowIndex]));
             return true;
         }
@@ -134,14 +219,57 @@ namespace UnityEngine.Rendering.Universal
         /// </summary>
         public static void ReleaseWorkingTexture(CommandBuffer cmdBuffer)
         {
-            if (!m_WorkingTextureAllocated)
-                return;
-
-            cmdBuffer.ReleaseTemporaryRT(m_WorkingTextureId);
-            m_WorkingTextureAllocated = false;
+            // Anterra fork: the working textures are kept between frames (see EnsureWorkingTextures).
         }
 
-        private static void CreateShadowRenderTexture(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor, CommandBuffer cmdBuffer, int rtId, bool withStencil)
+        // Anterra fork: render textures rather than temporary render targets, because Render Graph ignores a binding
+        // of several temporary render targets in its unsafe passes (the draws then go to the previous target).
+        // Reallocated only when the size changes.
+        private static RenderTexture s_WorkingRT;
+        private static RenderTexture s_CasterIDRT;
+
+        private static void EnsureWorkingTextures(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor)
+        {
+            var descriptor = ShadowTextureDescriptor(rendererData, cameraDescriptor, GraphicsFormat.R8G8B8A8_UNorm);
+            if (s_WorkingRT != null && s_WorkingRT.IsCreated() && s_WorkingRT.width == descriptor.width && s_WorkingRT.height == descriptor.height)
+                return;
+
+            ReleaseWorkingTextures();
+
+            s_WorkingRT = new RenderTexture(descriptor) { name = "_ShadowWorkingTexture", filterMode = FilterMode.Point, hideFlags = HideFlags.HideAndDontSave };
+            s_WorkingRT.Create();
+
+            // 16 bits per channel, so every caster ID (n / 65535) is stored exactly.
+            if (s_CasterIDFormat == GraphicsFormat.None)
+                s_CasterIDFormat = SystemInfo.IsFormatSupported(GraphicsFormat.R16G16_UNorm, GraphicsFormatUsage.Render) &&
+                                   SystemInfo.IsFormatSupported(GraphicsFormat.R16G16_UNorm, GraphicsFormatUsage.Blend)
+                    ? GraphicsFormat.R16G16_UNorm
+                    : GraphicsFormat.R32G32_SFloat;
+
+            descriptor.graphicsFormat = s_CasterIDFormat;
+            s_CasterIDRT = new RenderTexture(descriptor) { name = "_ShadowCasterIDs", filterMode = FilterMode.Point, hideFlags = HideFlags.HideAndDontSave };
+            s_CasterIDRT.Create();
+        }
+
+        private static void ReleaseWorkingTextures()
+        {
+            if (s_WorkingRT != null)
+            {
+                s_WorkingRT.Release();
+                CoreUtils.Destroy(s_WorkingRT);
+            }
+
+            if (s_CasterIDRT != null)
+            {
+                s_CasterIDRT.Release();
+                CoreUtils.Destroy(s_CasterIDRT);
+            }
+
+            s_WorkingRT = null;
+            s_CasterIDRT = null;
+        }
+
+        private static RenderTextureDescriptor ShadowTextureDescriptor(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor, GraphicsFormat format)
         {
             var renderTextureScale = Mathf.Clamp(rendererData.lightRenderTextureScale, 0.01f, 1.0f);
             var width = (int)(cameraDescriptor.width * renderTextureScale);
@@ -150,16 +278,19 @@ namespace UnityEngine.Rendering.Universal
             var descriptor = new RenderTextureDescriptor(width, height);
             descriptor.useMipMap = false;
             descriptor.autoGenerateMips = false;
-            // Only the working texture needs the stencil buffer used to group shadow casters.
-            descriptor.depthBufferBits = withStencil ? 24 : 0;
-            descriptor.graphicsFormat = GraphicsFormat.R8G8B8A8_UNorm;
+            descriptor.depthBufferBits = 0;
+            descriptor.graphicsFormat = format;
             descriptor.msaaSamples = 1;
             descriptor.dimension = TextureDimension.Tex2D;
-
-            cmdBuffer.GetTemporaryRT(rtId, descriptor, FilterMode.Point);
+            return descriptor;
         }
 
-        private static Material GetShadowMaterial(this Renderer2DData rendererData, Renderer2DData.ShadowMaterialTypes shadowMaterialType, int index)
+        private static void CreateShadowRenderTexture(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor, CommandBuffer cmdBuffer, int rtId)
+        {
+            cmdBuffer.GetTemporaryRT(rtId, ShadowTextureDescriptor(rendererData, cameraDescriptor, GraphicsFormat.R8G8B8A8_UNorm), FilterMode.Point);
+        }
+
+        private static Material GetShadowMaterial(this Renderer2DData rendererData, Renderer2DData.ShadowMaterialTypes shadowMaterialType)
         {
             if (shadowMaterialType == Renderer2DData.ShadowMaterialTypes.Custom)
                 return null;
@@ -167,8 +298,8 @@ namespace UnityEngine.Rendering.Universal
             if (rendererData.shadowMaterials == null)
                 rendererData.RebuildMaterials();
 
-            var shadowMaterialIndex = index % k_GroupStencilValues;
-            ref var material = ref rendererData.shadowMaterials[(int)shadowMaterialType, shadowMaterialIndex];
+            // One material per shader. Caster IDs (not stencil values) tell the casters apart.
+            ref var material = ref rendererData.shadowMaterials[(int)shadowMaterialType, 0];
             if (material == null)
             {
                 var shader = rendererData.GetShaderType(shadowMaterialType);
@@ -176,19 +307,17 @@ namespace UnityEngine.Rendering.Universal
                     return null;
 
                 material = CoreUtils.CreateEngineMaterial(shader);
-                material.SetFloat(k_ShadowStencilGroupID, shadowMaterialIndex + 1);
             }
 
             return material;
         }
 
-        private static Material GetRemoveSelfShadowMaterial(this Renderer2DData rendererData, int index)
+        private static Material GetRemoveSelfShadowMaterial(this Renderer2DData rendererData)
         {
             if (rendererData.removeSelfShadowMaterials == null)
                 rendererData.RebuildMaterials();
 
-            var shadowMaterialIndex = index % k_GroupStencilValues;
-            ref var material = ref rendererData.removeSelfShadowMaterials[shadowMaterialIndex];
+            ref var material = ref rendererData.removeSelfShadowMaterials[0];
             if (material == null)
             {
                 var shader = rendererData.removeSelfShadowShader;
@@ -196,7 +325,6 @@ namespace UnityEngine.Rendering.Universal
                     return null;
 
                 material = CoreUtils.CreateEngineMaterial(shader);
-                material.SetFloat(k_ShadowStencilGroupID, shadowMaterialIndex + 1);
             }
 
             return material;
@@ -248,26 +376,16 @@ namespace UnityEngine.Rendering.Universal
 
         private static void RenderShadows(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor, CommandBuffer cmdBuffer, int layerToRender, Light2D light, Vector4 lightRect, RenderTargetIdentifier renderTexture)
         {
-            // The working texture accumulates the shadows (with stencil groups) before they are blurred into the light's shadow texture.
+            // The working texture accumulates the shadows before they are blurred into the light's shadow texture, and
+            // the caster ID texture their caster IDs (ShadowCasterID.hlsl).
             var width = cameraDescriptor.width;
             var height = cameraDescriptor.height;
-            if (!m_WorkingTextureAllocated || m_WorkingTextureSize.x != width || m_WorkingTextureSize.y != height)
-            {
-                if (m_WorkingTextureAllocated)
-                    cmdBuffer.ReleaseTemporaryRT(m_WorkingTextureId);
+            EnsureWorkingTextures(rendererData, cameraDescriptor);
 
-                CreateShadowRenderTexture(rendererData, cameraDescriptor, cmdBuffer, m_WorkingTextureId, true);
-                m_WorkingTextureAllocated = true;
-                m_WorkingTextureSize = new Vector2Int(width, height);
-            }
-
-            var workingTexture = new RenderTargetIdentifier(m_WorkingTextureId);
-            cmdBuffer.SetRenderTarget(
-                workingTexture,
-                RenderBufferLoadAction.DontCare,
-                RenderBufferStoreAction.Store,
-                RenderBufferLoadAction.DontCare,
-                RenderBufferStoreAction.DontCare);
+            var workingTexture = new RenderTargetIdentifier(s_WorkingRT);
+            var casterIDs = new RenderTargetIdentifier(s_CasterIDRT);
+            s_WorkingTargets[0] = workingTexture;
+            s_WorkingTargets[1] = casterIDs;
 
             // A point light only reads its shadow texture inside its square, so when that square is a small part of
             // the screen only that area (plus what the blur reads) is cleared and blurred.
@@ -276,43 +394,42 @@ namespace UnityEngine.Rendering.Universal
             var areaWidth = (int)(width * textureScale);
             var areaHeight = (int)(height * textureScale);
             var useArea = TryGetLightArea(light, areaHeight, out var outputMatrix, out var clearMatrix);
+            if (!useArea)
+            {
+                // Each target on its own: a clear with both bound doesn't clear the second one in every render path.
+                // Alpha 0 is "every height" (ShadowHeight.hlsl), IDs 0 is "no shadow".
+                cmdBuffer.SetRenderTarget(casterIDs, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
+                cmdBuffer.ClearRenderTarget(false, true, Color.clear);
+                cmdBuffer.SetRenderTarget(workingTexture, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
+                cmdBuffer.ClearRenderTarget(false, true, Color.clear);
+            }
+
+            cmdBuffer.SetRenderTarget(s_WorkingTargets, workingTexture);
             if (useArea)
                 cmdBuffer.DrawMesh(s_UnitQuad, clearMatrix, postRenderMaterial, 0, k_PassClearArea);
-            else
-                cmdBuffer.ClearRenderTarget(true, true, Color.clear); // clears the stencil as well, alpha is the shadow height (see ShadowHeight.hlsl)
 
             var p = light.transform.position;
             cmdBuffer.SetGlobalVector(k_LightPosID, new Vector4(p.x, p.y, -p.z, 0));
 
-            var incrementingGroupIndex = 0;
-            var previousShadowGroupIndex = -1;
             var pass = ++s_LightPassCount;
+            var currentCasterID = -1f;
+
+            // With the pre-pass's owner texture, the casters whose silhouettes write their ID there are removed together.
+            var useOwners = OwnerTextureAvailable();
+            var ownerSilhouettes = false;
 
             s_Silhouettes.Clear();
 
-            // Draw the shadow casting group first
+            // The shadows blend with Max and the silhouettes are drawn after all of them, so the order doesn't matter.
             for (var i = 0; i < s_LightCasters.Count; i++)
             {
                 var shadowCaster = s_LightCasters[i];
 
-                // If the group has ended, draw the silhouettes..
-                var shadowGroupIndex = shadowCaster.GetShadowGroup();
-                if (LightUtility.CheckForChange(shadowGroupIndex, ref previousShadowGroupIndex))
-                {
-                    if (previousShadowGroupIndex != -1)
-                    {
-                        ExcludeSilhouettes(rendererData, cmdBuffer, layerToRender, incrementingGroupIndex);
-                    }
+                var casterID = CasterID(shadowCaster.GetShadowGroup());
+                var shadowMaterial = rendererData.GetShadowMaterial(shadowCaster.materialType);
 
-                    incrementingGroupIndex++;
-                }
-
-                var shadowMaterial = rendererData.GetShadowMaterial(shadowCaster.materialType, incrementingGroupIndex);
-
-                // Static mesh members of a composite are drawn once, as their merged mesh, when the first one is reached.
-                if (shadowCaster is ShadowMeshCaster2D meshCaster &&
-                    meshCaster.m_ShadowCasterGroup is CompositeShadowCaster2D composite &&
-                    composite.TryGetStaticMeshBatch(meshCaster, out var batch))
+                // Static casters are drawn once per light, as their batch, when the first one is reached.
+                if (shadowCaster.isStaticCaster && StaticShadowBatches.TryGetBatch(shadowCaster, out var batch))
                 {
                     if (batch.lastDrawnPass != pass)
                     {
@@ -322,16 +439,31 @@ namespace UnityEngine.Rendering.Universal
                 }
                 else
                 {
-                    shadowCaster.CastShadows(cmdBuffer, layerToRender, light, shadowMaterial, incrementingGroupIndex);
+                    if (casterID != currentCasterID)
+                    {
+                        cmdBuffer.SetGlobalFloat(k_ShadowCasterIDID, casterID);
+                        currentCasterID = casterID;
+                    }
+
+                    shadowCaster.CastShadows(cmdBuffer, layerToRender, light, shadowMaterial, 0);
                 }
 
                 if (shadowCaster.useRendererSilhouette)
-                    s_Silhouettes.Add(shadowCaster);
+                {
+                    if (useOwners && shadowCaster.UsesOwnerSilhouette(s_PrepareVersion))
+                        ownerSilhouettes = true;
+                    else
+                        s_Silhouettes.Add(shadowCaster);
+                }
             }
 
-            // Run the masking one last time.
-            ExcludeSilhouettes(rendererData, cmdBuffer, layerToRender, incrementingGroupIndex);
-
+            // Each silhouette removes the shadow from its sprite where all of the shadow is its own caster's.
+            if (s_Silhouettes.Count > 0 || ownerSilhouettes)
+            {
+                cmdBuffer.SetRenderTarget(workingTexture);
+                cmdBuffer.SetGlobalTexture(k_ShadowCasterIDsID, casterIDs);
+                ExcludeSilhouettes(rendererData, cmdBuffer, layerToRender, ownerSilhouettes);
+            }
             // Blur the final render into the light's shadow texture
             cmdBuffer.SetGlobalVector(k_MainTex_TexelSize, new Vector4(1f / width, 1f / height, width, height));
             cmdBuffer.SetGlobalFloat(k_BlurStrength, k_BlurStrength_Value);
@@ -347,6 +479,9 @@ namespace UnityEngine.Rendering.Universal
             {
                 cmdBuffer.Blit(workingTexture, renderTexture, postRenderMaterial, k_PassBlurFullScreen);
             }
+
+            if (s_DebugLight == light && (s_DebugLayer == int.MinValue || s_DebugLayer == layerToRender))
+                CaptureForDebug(cmdBuffer, rendererData, cameraDescriptor, layerToRender, lightRect, useArea, renderTexture);
         }
 
         /// <summary>
@@ -407,14 +542,38 @@ namespace UnityEngine.Rendering.Universal
             return true;
         }
 
-        private static void ExcludeSilhouettes(Renderer2DData rendererData, CommandBuffer cmdBuffer, int layerToRender, int groupIndex)
+        private static bool OwnerTextureAvailable()
         {
-            if (s_Silhouettes.Count == 0)
+            var camera = s_Camera;
+            return camera != null &&
+                   (s_OwnerTextureBound || SpriteDataPrepass.s_OwnerCamera == camera) &&
+                   SpriteDataPrepassPass.SupportsDeferredLighting(camera); // the camera quad needs an orthographic camera without rotation
+        }
+
+        private static void ExcludeSilhouettes(Renderer2DData rendererData, CommandBuffer cmdBuffer, int layerToRender, bool drawOwners)
+        {
+            if (s_Silhouettes.Count == 0 && !drawOwners)
                 return;
 
-            var removeSelfShadowMaterial = rendererData.GetRemoveSelfShadowMaterial(groupIndex);
+            var removeSelfShadowMaterial = rendererData.GetRemoveSelfShadowMaterial();
+            if (drawOwners && removeSelfShadowMaterial != null)
+            {
+                var quad = SpriteDataPrepass.GetCameraQuad(s_Camera, out var quadMatrix);
+                cmdBuffer.DrawMesh(quad, quadMatrix, removeSelfShadowMaterial, 0, k_PassRemoveSelfOwners);
+            }
+
+            var currentCasterID = -1f;
             for (var i = 0; i < s_Silhouettes.Count; i++)
-                s_Silhouettes[i].ExcludeSilhouettes(cmdBuffer, layerToRender, removeSelfShadowMaterial, groupIndex);
+            {
+                var casterID = CasterID(s_Silhouettes[i].GetShadowGroup());
+                if (casterID != currentCasterID)
+                {
+                    cmdBuffer.SetGlobalFloat(k_ShadowCasterIDID, casterID);
+                    currentCasterID = casterID;
+                }
+
+                s_Silhouettes[i].ExcludeSilhouettes(cmdBuffer, layerToRender, removeSelfShadowMaterial, 0);
+            }
 
             s_Silhouettes.Clear();
         }

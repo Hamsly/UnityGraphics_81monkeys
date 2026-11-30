@@ -3,7 +3,6 @@ Shader "Hidden/ShadowMeshGroup2D"
     Properties
     {
         _MainTex("Texture", 2D) = "white" {}
-        _ShadowStencilGroup("_ShadowStencilGroup", float) = 1
     }
 
     SubShader
@@ -11,21 +10,14 @@ Shader "Hidden/ShadowMeshGroup2D"
         Tags { "RenderType"="Opaque" }
 
         Cull Off
-        // Anterra fork: alpha keeps the highest shadow height (see ShadowHeight.hlsl).
-        BlendOp Add, Max
+        // Anterra fork: Max keeps the highest shadow height in alpha (ShadowHeight.hlsl) and the caster ID range in
+        // the second target (ShadowCasterID.hlsl), and stops overlapping parts of one shadow from adding up.
+        BlendOp Max
         Blend One One
         ZWrite Off
 
         Pass
         {
-            Stencil
-            {
-                Ref [_ShadowStencilGroup]
-                Comp NotEqual
-                Pass Replace
-                Fail Keep
-            }
-
             HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag
@@ -33,6 +25,7 @@ Shader "Hidden/ShadowMeshGroup2D"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ShadowsShared.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/ShadowHeight.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/ShadowCasterID.hlsl"
 
             struct Attributes
             {
@@ -108,7 +101,7 @@ Shader "Hidden/ShadowMeshGroup2D"
                 return o;
             }
 
-            float4 frag (Varyings i) : SV_Target
+            float4 frag (Varyings i, out float4 casterID : SV_Target1) : SV_Target0
             {
                 clip(i.color.r - 1);
 
@@ -119,23 +112,17 @@ Shader "Hidden/ShadowMeshGroup2D"
                 // Height the shadow reaches on a sprite standing here (ShadowHeight.hlsl).
                 col.a = EncodeShadowHeight(ShadowRayHeight(distance(i.heightInfo.xy, _LightPos.xy), i.heightInfo.z, i.heightInfo.w, _LightPos.z));
 
+                casterID = EncodeShadowCasterID(_ShadowCasterID);
                 return col;
             }
             ENDHLSL
         }
 
         // Anterra fork: pass 1 draws a StaticShadowMeshBatch, several casters merged in world space. Same as pass 0,
-        // but each vertex carries its caster's _ShadowCenter (xyz) and _ShadowHeight (w) in TEXCOORD2.
+        // but each vertex carries its caster's _ShadowCenter (xyz) and _ShadowHeight (w) in TEXCOORD2 and its
+        // _ShadowCasterID in TEXCOORD3.
         Pass
         {
-            Stencil
-            {
-                Ref [_ShadowStencilGroup]
-                Comp NotEqual
-                Pass Replace
-                Fail Keep
-            }
-
             HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag
@@ -143,6 +130,7 @@ Shader "Hidden/ShadowMeshGroup2D"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ShadowsShared.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/ShadowHeight.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/ShadowCasterID.hlsl"
 
             struct Attributes
             {
@@ -150,6 +138,7 @@ Shader "Hidden/ShadowMeshGroup2D"
                 float4 tangent: TANGENT;
                 float2 uv : TEXCOORD0;
                 float4 shadowInfo : TEXCOORD2;
+                float casterID : TEXCOORD3;
             };
 
             struct Varyings
@@ -159,6 +148,7 @@ Shader "Hidden/ShadowMeshGroup2D"
                 float2 uv : TEXCOORD0;
                 // Anterra fork: xy = ground position, z = distance from the light to the caster point, w = caster top.
                 float4 heightInfo : TEXCOORD1;
+                nointerpolation float casterID : TEXCOORD2;
             };
 
             sampler2D _MainTex;
@@ -204,13 +194,14 @@ Shader "Hidden/ShadowMeshGroup2D"
                 o.color.b = 0;
                 o.color.a = 0; // per pixel in frag
                 o.heightInfo = float4(position.xy, distance(vertexWS.xy, _LightPos.xy), max(0, shadowCenter.z) + shadowHeight);
+                o.casterID = v.casterID;
 
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
 
                 return o;
             }
 
-            float4 frag (Varyings i) : SV_Target
+            float4 frag (Varyings i, out float4 casterID : SV_Target1) : SV_Target0
             {
                 clip(i.color.r - 1);
 
@@ -221,6 +212,7 @@ Shader "Hidden/ShadowMeshGroup2D"
                 // Height the shadow reaches on a sprite standing here (ShadowHeight.hlsl).
                 col.a = EncodeShadowHeight(ShadowRayHeight(distance(i.heightInfo.xy, _LightPos.xy), i.heightInfo.z, i.heightInfo.w, _LightPos.z));
 
+                casterID = EncodeShadowCasterID(i.casterID);
                 return col;
             }
             ENDHLSL

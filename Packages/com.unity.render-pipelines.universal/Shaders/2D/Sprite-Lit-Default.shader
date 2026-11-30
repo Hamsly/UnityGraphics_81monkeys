@@ -250,10 +250,19 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
                 return o;
             }
 
-            half4 SpriteDataFragment(Varyings input) : SV_Target
+            struct SpriteDataOutput
+            {
+                half4 data : SV_Target0;
+                float4 owner : SV_Target1; // SpriteDataOwner
+            };
+
+            SpriteDataOutput SpriteDataFragment(Varyings input)
             {
                 const half alpha = input.color.a * SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, input.uv).a;
-                return EncodeSpriteData(0, alpha);
+                SpriteDataOutput o;
+                o.data = EncodeSpriteData(0, alpha);
+                o.owner = SpriteDataOwner();
+                return o;
             }
             ENDHLSL
         }

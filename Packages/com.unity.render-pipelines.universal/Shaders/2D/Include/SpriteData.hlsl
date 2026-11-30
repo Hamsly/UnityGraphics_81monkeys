@@ -68,6 +68,17 @@ float4 EncodeSpriteData(float2 deltaWS, float alpha)
     return float4(deltaWS, -deltaWS.y, 1);
 }
 
+// Second target of the data passes (_SpriteDataOwnerTexture): the shadow caster ID (ShadowCasterID.hlsl) of the
+// caster whose silhouette this sprite is, set on the renderer with Renderer.SetShaderUserValue by ShadowCaster2D. 0 for
+// sprites that aren't a silhouette. Sprites that aren't a silhouette output alpha 0, so with the data passes' blending
+// they leave the owner of the sprite behind them; a silhouette in front replaces it. The shadow pass then removes each
+// caster's own shadow where its silhouette is the topmost one, instead of drawing every silhouette for every light.
+float4 SpriteDataOwner()
+{
+    const uint owner = unity_RendererUserValue & 0xFFFF;
+    return float4(owner / 65535.0, 0, 0, owner > 0 ? 1 : 0);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Deferred sprite lighting (SpriteDeferredLighting)
 //
@@ -106,6 +117,84 @@ SpriteDataSample SampleSpriteData(float2 screenUV)
     s.deltaWS = s.covered ? data.rg : 0;
     s.height = s.covered ? data.b : 0;
     return s;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Optional deferred lighting effects (SpriteDeferredLighting.heightFalloff and surfaceShading)
+// ---------------------------------------------------------------------------------------------------------------
+
+// 1 to fade point lights with the 3D distance to each pixel (its height included) instead of the ground distance.
+float _SpriteDataLightHeight;
+
+// Strength of the shading from the surface direction the sprite data implies. 0 is off.
+float _SpriteDataSurfaceShading;
+
+// World units one screen pixel covers. Orthographic cameras only, like the rest of deferred lighting.
+float2 SpriteDataWorldPerPixel()
+{
+    return 2.0 / (abs(float2(UNITY_MATRIX_P._m00, UNITY_MATRIX_P._m11)) * _ScreenParams.xy);
+}
+
+// The 3D point a screen pixel shows: its lighting point on the ground, raised by its height.
+float3 SpriteDataSurfacePoint(float2 positionWS, float z)
+{
+    const SpriteDataSample s = SampleSpriteData(SpriteDataScreenUV(float3(positionWS, z)));
+    return float3(positionWS + s.deltaWS, s.height);
+}
+
+// Surface direction at a pixel, from the 3D points of it and its neighbours. Ground faces up (0, 0, 1), a wall drawn
+// upright faces the viewer (0, -1, 0). Each axis uses the neighbour on the side with the smaller step, so a pixel at
+// the edge of a sprite doesn't take the step to whatever is drawn next to it.
+float3 SpriteDataSurfaceNormalAt(float3 positionWS, float3 c, float2 step)
+{
+    const float3 l = SpriteDataSurfacePoint(positionWS.xy - float2(step.x, 0), positionWS.z);
+    const float3 r = SpriteDataSurfacePoint(positionWS.xy + float2(step.x, 0), positionWS.z);
+    const float3 d = SpriteDataSurfacePoint(positionWS.xy - float2(0, step.y), positionWS.z);
+    const float3 u = SpriteDataSurfacePoint(positionWS.xy + float2(0, step.y), positionWS.z);
+
+    const float3 dx = dot(c - l, c - l) < dot(r - c, r - c) ? c - l : r - c;
+    const float3 dy = dot(c - d, c - d) < dot(u - c, u - c) ? c - d : u - c;
+    const float3 n = cross(dx, dy);
+    return dot(n, n) > 1e-12 ? normalize(n) : float3(0, 0, 1);
+}
+
+// Pixels the surface direction is averaged over (SpriteDeferredLighting.surfaceSmoothing). 1 is no smoothing.
+float _SpriteDataSurfaceSmoothing;
+
+// The surface direction, averaged over neighbours 1 pixel and _SpriteDataSurfaceSmoothing pixels away, so the
+// pixel to pixel noise of grass blades and stepped offset maps doesn't decide it alone.
+float3 SpriteDataSurfaceNormal(float3 positionWS)
+{
+    const float2 step = SpriteDataWorldPerPixel();
+    const float3 c = SpriteDataSurfacePoint(positionWS.xy, positionWS.z);
+    float3 n = SpriteDataSurfaceNormalAt(positionWS, c, step);
+
+    const float wide = max(1, _SpriteDataSurfaceSmoothing);
+    if (wide > 1.5)
+        n += 2 * SpriteDataSurfaceNormalAt(positionWS, c, step * wide);
+
+    return normalize(n);
+}
+
+// Brightness factor for a pixel lit from lightPositionWS (x, y and height). Lambert relative to the direction the
+// pixel has when nothing is shaped: the ground faces up, upright sprites face the viewer. So the ground and flat walls
+// keep their look (as the art was drawn), and only shaped parts change: the side of a rock facing the light gets
+// brighter, the side facing away darker.
+float SpriteDataSurfaceShading(float3 positionWS, float3 lightPositionWS)
+{
+    const float3 surface = SpriteDataSurfacePoint(positionWS.xy, positionWS.z);
+    const float3 toLight = lightPositionWS - surface;
+    if (dot(toLight, toLight) < 1e-8)
+        return 1;
+
+    const float3 l = normalize(toLight);
+    const float3 n = SpriteDataSurfaceNormal(positionWS);
+
+    // Faded in over the first few pixels of height: ground detail (grass, flowers) is only a pixel or two high, and the
+    // direction its pixels imply is mostly noise.
+    const float fade = saturate(surface.z / (4.0 * SpriteDataWorldPerPixel().y));
+    const float3 unshaped = normalize(float3(0, -fade, 1 - fade));
+    return max(0, 1 + _SpriteDataSurfaceShading * fade * (dot(n, l) - dot(unshaped, l)));
 }
 
 #endif

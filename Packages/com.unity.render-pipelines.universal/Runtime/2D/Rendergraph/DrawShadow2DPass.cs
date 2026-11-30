@@ -44,6 +44,7 @@ namespace UnityEngine.Rendering.Universal
             internal TextureHandle shadowDepth;
             internal bool isVolumetric;
             internal RenderTextureDescriptor cameraDescriptor;
+            internal bool ownerTexture;
         }
 
         public void Render(RenderGraph graph, ContextContainer frameData, Renderer2DData rendererData, ref LayerBatch layerBatch, int batchIndex, bool isVolumetric = false)
@@ -69,10 +70,23 @@ namespace UnityEngine.Rendering.Universal
 
                 builder.UseTexture(passData.shadowDepth, AccessFlags.Write);
 
+                // Anterra fork: the sprite data pre-pass's silhouette owners (global _SpriteDataOwnerTexture), see ShadowRendering.
+                passData.ownerTexture = false;
+                if (frameData.Contains<SpriteDataFrameData>())
+                {
+                    var owners = frameData.Get<SpriteDataFrameData>().owners;
+                    if (owners.IsValid())
+                    {
+                        builder.UseTexture(owners);
+                        passData.ownerTexture = true;
+                    }
+                }
+
                 builder.AllowGlobalStateModification(true);
 
                 builder.SetRenderFunc((PassData data, UnsafeGraphContext context) =>
                 {
+                    ShadowRendering.s_OwnerTextureBound = data.ownerTexture;
                     for (int i = 0; i < data.layerBatch.shadowIndices.Count; ++i)
                     {
                         var cmd = context.cmd;
@@ -87,6 +101,7 @@ namespace UnityEngine.Rendering.Universal
                     }
 
                     ShadowRendering.ReleaseWorkingTexture(CommandBufferHelpers.GetNativeCommandBuffer(context.cmd));
+                    ShadowRendering.s_OwnerTextureBound = false;
                 });
             }
         }

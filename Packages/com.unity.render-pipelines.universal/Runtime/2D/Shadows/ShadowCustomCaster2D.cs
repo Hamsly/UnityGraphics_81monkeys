@@ -14,24 +14,13 @@ namespace UnityEngine.Rendering.Universal
         public ShadowPipelineRendererReference[] m_SilhouettedRendererRefs;
         public override bool HasSilhouettedRenderer => (m_SilhouettedRendererRefs?.Length ?? 0) > 0;
 
-        private static readonly int k_ShadowStencilGroupID = Shader.PropertyToID("_ShadowStencilGroup");
+        // The silhouettes use their own materials and passes, so they are always drawn.
+        protected override bool supportsOwnerSilhouette => false;
 
-        // Anterra fork: every custom caster keeps one stencil value from the range ShadowRendering reserves for
-        // custom casters. The old code wrote the group index into the shared material before each draw, but
-        // command buffers read material values when they run, so every custom draw used the last value written.
-        // Writing it on every draw was also the slowest part of these casters.
-        private static int s_NextStencilSlot;
-        private int m_StencilValue;
-
-        private int stencilValue
-        {
-            get
-            {
-                if (m_StencilValue == 0)
-                    m_StencilValue = 255 - (s_NextStencilSlot++ % ShadowRendering.k_CustomCasterStencilValues);
-                return m_StencilValue;
-            }
-        }
+        // Anterra fork: the old code wrote the group index into the shared material's stencil value before each draw,
+        // but command buffers read material values when they run, so every custom draw used the last value written.
+        // Casters are now told apart by the global _ShadowCasterID that ShadowRendering sets before each draw
+        // (ShadowCasterID.hlsl), so the materials are left alone.
 
         private new void Awake()
         {
@@ -52,13 +41,6 @@ namespace UnityEngine.Rendering.Universal
             }
         }
 
-        // Writes the caster's stencil value only when the material holds a different one.
-        private void ApplyStencilValue(Material material)
-        {
-            var value = stencilValue;
-            if (material.GetFloat(k_ShadowStencilGroupID) != value)
-                material.SetFloat(k_ShadowStencilGroupID, value);
-        }
 
         private static void Draw(CommandBuffer cmdBuffer, Renderer renderer, Material material, int[] passes)
         {
@@ -82,7 +64,6 @@ namespace UnityEngine.Rendering.Universal
             var renderMaterial = m_RenderRef.Material;
             if (renderMaterial == null) return;
 
-            ApplyStencilValue(renderMaterial);
             Draw(cmdBuffer, m_RenderRef.TargetRenderer, renderMaterial, m_RenderRef.Passes);
         }
 
@@ -100,7 +81,6 @@ namespace UnityEngine.Rendering.Universal
                 var targetMaterial = currentRenderer.Material;
                 if (targetMaterial == null) continue;
 
-                ApplyStencilValue(targetMaterial);
                 Draw(cmdBuffer, currentRenderer.TargetRenderer, targetMaterial, currentRenderer.Passes);
             }
         }
