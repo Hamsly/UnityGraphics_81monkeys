@@ -11,7 +11,8 @@ Shader "Hidden/ShadowMeshGroup2D"
         Tags { "RenderType"="Opaque" }
 
         Cull Off
-        BlendOp Add
+        // Anterra fork: alpha keeps the highest shadow height (see ShadowHeight.hlsl).
+        BlendOp Add, Max
         Blend One One
         ZWrite Off
 
@@ -31,6 +32,7 @@ Shader "Hidden/ShadowMeshGroup2D"
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ShadowsShared.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/ShadowHeight.hlsl"
 
             struct Attributes
             {
@@ -46,6 +48,8 @@ Shader "Hidden/ShadowMeshGroup2D"
                 float4 vertex : SV_POSITION;
                 float4 color : COLOR;
                 float2 uv : TEXCOORD0;
+                // Anterra fork: xy = ground position, z = distance from the light to the caster point, w = caster top.
+                float4 heightInfo : TEXCOORD1;
             };
 
             sampler2D _MainTex;
@@ -96,7 +100,8 @@ Shader "Hidden/ShadowMeshGroup2D"
                 o.color.r = shadowHeightTest;//(1 - (length(position - vertexWS.xy) / max(_ProjectionOffset, _FalloffRate))) * shadowHeightTest;  // v.color;
                 o.color.g = 0.5;
                 o.color.b = 0;
-                o.color.a = 1;
+                o.color.a = 0; // per pixel in frag
+                o.heightInfo = float4(position.xy, distance(vertexWS.xy, _LightPos.xy), max(0, _ShadowCenter.z) + _ShadowHeight);
 
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
 
@@ -110,6 +115,9 @@ Shader "Hidden/ShadowMeshGroup2D"
                 float4 main = tex2D(_MainTex, i.uv);
                 float4 col = i.color;
                 col.g = main.a * col.g;
+
+                // Height the shadow reaches on a sprite standing here (ShadowHeight.hlsl).
+                col.a = EncodeShadowHeight(ShadowRayHeight(distance(i.heightInfo.xy, _LightPos.xy), i.heightInfo.z, i.heightInfo.w, _LightPos.z));
 
                 return col;
             }
@@ -134,6 +142,7 @@ Shader "Hidden/ShadowMeshGroup2D"
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ShadowsShared.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/ShadowHeight.hlsl"
 
             struct Attributes
             {
@@ -148,6 +157,8 @@ Shader "Hidden/ShadowMeshGroup2D"
                 float4 vertex : SV_POSITION;
                 float4 color : COLOR;
                 float2 uv : TEXCOORD0;
+                // Anterra fork: xy = ground position, z = distance from the light to the caster point, w = caster top.
+                float4 heightInfo : TEXCOORD1;
             };
 
             sampler2D _MainTex;
@@ -191,7 +202,8 @@ Shader "Hidden/ShadowMeshGroup2D"
                 o.color.r = shadowHeightTest;
                 o.color.g = 0.5;
                 o.color.b = 0;
-                o.color.a = 1;
+                o.color.a = 0; // per pixel in frag
+                o.heightInfo = float4(position.xy, distance(vertexWS.xy, _LightPos.xy), max(0, shadowCenter.z) + shadowHeight);
 
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
 
@@ -205,6 +217,9 @@ Shader "Hidden/ShadowMeshGroup2D"
                 float4 main = tex2D(_MainTex, i.uv);
                 float4 col = i.color;
                 col.g = main.a * col.g;
+
+                // Height the shadow reaches on a sprite standing here (ShadowHeight.hlsl).
+                col.a = EncodeShadowHeight(ShadowRayHeight(distance(i.heightInfo.xy, _LightPos.xy), i.heightInfo.z, i.heightInfo.w, _LightPos.z));
 
                 return col;
             }
@@ -238,6 +253,8 @@ Shader "Hidden/ShadowMeshGroup2D"
                 float4 vertex : SV_POSITION;
                 float4 color : COLOR;
                 float2 uv : TEXCOORD0;
+                // Anterra fork: xy = ground position, z = distance from the light to the caster point, w = caster top.
+                float4 heightInfo : TEXCOORD1;
             };
 
             sampler2D _MainTex;

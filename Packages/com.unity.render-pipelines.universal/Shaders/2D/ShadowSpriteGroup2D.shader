@@ -13,7 +13,8 @@ Shader "Hidden/ShadowSpriteGroup2D"
         Tags { "RenderType"="Opaque" }
 
         Cull Off
-        BlendOp Add
+        // Anterra fork: alpha keeps the highest shadow height (see ShadowHeight.hlsl).
+        BlendOp Add, Max
         Blend One One
         ZWrite Off
 
@@ -34,6 +35,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ShadowsShared.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/ShadowHeight.hlsl"
 
             struct Attributes
             {
@@ -49,6 +51,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
                 float4 color : COLOR;
                 float2 uv : TEXCOORD0;
                 float3 uv_tex : TEXCOORD1;
+                float3 positionWS : TEXCOORD2;
             };
 
             struct GeomData
@@ -91,6 +94,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
 
                 Varyings v;
                 v.vertex = TransformWorldToHClip(position);
+                v.positionWS = position;
 
                 v.uv = TRANSFORM_TEX(uv, _MainTex);
                 v.uv_tex = float3(0,0,0);
@@ -188,6 +192,10 @@ Shader "Hidden/ShadowSpriteGroup2D"
                 clip(aa - 0.1);
                 col.r = aa;
                 col.g = main.a * col.g * aa;
+
+                // Height the shadow reaches on a sprite standing here (ShadowHeight.hlsl), from the sprite's top.
+                const float top = _ShadowInfo.y + max(0, _ShadowCenter.z);
+                col.a = EncodeShadowHeight(ShadowRayHeight(distance(i.positionWS.xy, _LightPos.xy), distance(_ShadowCenter.xy, _LightPos.xy), top, _LightPos.z));
 
                 return col;
             }

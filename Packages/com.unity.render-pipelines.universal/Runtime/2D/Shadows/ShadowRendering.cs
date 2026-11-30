@@ -279,7 +279,7 @@ namespace UnityEngine.Rendering.Universal
             if (useArea)
                 cmdBuffer.DrawMesh(s_UnitQuad, clearMatrix, postRenderMaterial, 0, k_PassClearArea);
             else
-                cmdBuffer.ClearRenderTarget(true, true, Color.black); // clears the stencil as well
+                cmdBuffer.ClearRenderTarget(true, true, Color.clear); // clears the stencil as well, alpha is the shadow height (see ShadowHeight.hlsl)
 
             var p = light.transform.position;
             cmdBuffer.SetGlobalVector(k_LightPosID, new Vector4(p.x, p.y, -p.z, 0));

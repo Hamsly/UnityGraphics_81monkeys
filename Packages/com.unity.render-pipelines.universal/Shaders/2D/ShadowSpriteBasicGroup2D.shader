@@ -11,7 +11,8 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
         Tags { "RenderType"="Opaque" }
 
         Cull Off
-        BlendOp Add
+        // Anterra fork: alpha keeps the highest shadow height (see ShadowHeight.hlsl).
+        BlendOp Add, Max
         Blend One One
         ZWrite Off
 
@@ -31,6 +32,7 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ShadowsShared.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/ShadowHeight.hlsl"
 
             struct Attributes
             {
@@ -89,7 +91,8 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
                 o.color.r = shadowHeightTest;  // v.color;
                 o.color.g = 0.5;
                 o.color.b = 0;
-                o.color.a = 0;
+                // A flat sprite shades what stands below it up to its own height.
+                o.color.a = EncodeShadowHeight(max(0, vertexWS.z));
                 o.uv_tex = TRANSFORM_TEX(v.uv_tex,_ShadowTexture);
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
 

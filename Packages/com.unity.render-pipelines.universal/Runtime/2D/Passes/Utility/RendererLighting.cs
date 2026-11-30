@@ -644,18 +644,75 @@ namespace UnityEngine.Rendering.Universal
 
                 if (anyLights)
                 {
-                    RenderLightSet(
-                        pass, renderingData,
-                        i,
-                        cmd,
-                        ref layerBatch,
-                        identifier,
-                        pass.rendererData.lightCullResult.visibleLights
-                    );
+                    var camera = renderingData.cameraData.camera;
+                    if (SpriteDeferredLighting.IsActive(camera))
+                    {
+                        RenderLightsDeferred(pass, renderingData, i, cmd, ref layerBatch, identifier, desc, camera);
+                    }
+                    else
+                    {
+                        RenderLightSet(
+                            pass, renderingData,
+                            i,
+                            cmd,
+                            ref layerBatch,
+                            identifier,
+                            pass.rendererData.lightCullResult.visibleLights
+                        );
+                    }
                 }
 
                 cmd.EndSample(sampleName);
             }
+        }
+
+        // Anterra fork: deferred sprite lighting (see SpriteDeferredLighting). The remapped lights are drawn first and
+        // moved to each pixel's lighting point, then the point lights are added per pixel.
+        private static readonly List<Light2D> s_RemappedLights = new List<Light2D>();
+        private static readonly List<Light2D> s_PointLights = new List<Light2D>();
+        private static readonly int k_RemapTempID = Shader.PropertyToID("_SpriteDataLightSourceTemp");
+
+        private static void RenderLightsDeferred(IRenderPass2D pass, RenderingData renderingData, int blendStyleIndex, CommandBuffer cmd, ref LayerBatch layerBatch, RenderTargetIdentifier lightTexture, RenderTextureDescriptor desc, Camera camera)
+        {
+            s_RemappedLights.Clear();
+            s_PointLights.Clear();
+
+            var anyRemapped = false;
+            foreach (var light in pass.rendererData.lightCullResult.visibleLights)
+            {
+                if (light == null)
+                    continue;
+
+                if (SpriteDeferredLighting.IsRemappedLight(light))
+                {
+                    s_RemappedLights.Add(light);
+                    anyRemapped |= light.blendStyleIndex == blendStyleIndex && light.IsLitLayer(layerBatch.startLayerID);
+                }
+                else
+                {
+                    s_PointLights.Add(light);
+                }
+            }
+
+            if (anyRemapped)
+            {
+                RenderLightSet(pass, renderingData, blendStyleIndex, cmd, ref layerBatch, lightTexture, s_RemappedLights);
+
+                desc.msaaSamples = 1;
+                desc.depthBufferBits = 0;
+                cmd.GetTemporaryRT(k_RemapTempID, desc, FilterMode.Bilinear);
+                cmd.CopyTexture(lightTexture, k_RemapTempID);
+                cmd.SetRenderTarget(lightTexture, RenderBufferLoadAction.Load, RenderBufferStoreAction.Store, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.DontCare);
+                cmd.SetGlobalTexture(SpriteDeferredLighting.k_RemapSourceID, k_RemapTempID);
+                var quad = SpriteDataPrepass.GetCameraQuad(camera, out var matrix);
+                cmd.DrawMesh(quad, matrix, SpriteDeferredLighting.GetRemapMaterial(), 0, 0);
+                cmd.ReleaseTemporaryRT(k_RemapTempID);
+            }
+
+            RenderLightSet(pass, renderingData, blendStyleIndex, cmd, ref layerBatch, lightTexture, s_PointLights);
+
+            s_RemappedLights.Clear();
+            s_PointLights.Clear();
         }
 #endif
 

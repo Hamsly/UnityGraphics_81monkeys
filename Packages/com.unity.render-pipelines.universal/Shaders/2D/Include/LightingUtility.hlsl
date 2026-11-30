@@ -1,6 +1,9 @@
 #ifndef URP_2D_LIGHTING_UTILITY_INCLUDED
 #define URP_2D_LIGHTING_UTILITY_INCLUDED
 
+// Anterra fork: shadow heights (APPLY_SHADOWS_AT_HEIGHT).
+#include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/ShadowHeight.hlsl"
+
 // Must match: LightBatch.isBatchingSupported
 #define USE_STRUCTURED_BUFFER_FOR_LIGHT2D_DATA 0
 
@@ -68,6 +71,15 @@
 
 #define TRANSFER_SHADOWS(output)\
     output.shadowUV = ComputeNormalizedDeviceCoordinates(output.positionCS.xyz / output.positionCS.w);
+
+// Anterra fork: APPLY_SHADOWS for a pixel at a height above the shadow texture's ground point (see ShadowHeight.hlsl).
+#define APPLY_SHADOWS_AT_HEIGHT(shadowUV, height, color, intensity)\
+    if(intensity < 1)\
+    {\
+        half4 shadowTex = saturate(SAMPLE_TEXTURE2D(_ShadowTex, sampler_ShadowTex, shadowUV)); \
+        half shadowIntensity = 1 - (shadowTex.r * saturate(2 * (shadowTex.g - 0.5f * shadowTex.b)) * ShadowHeightFactor(shadowTex.a, height)); \
+        color.rgb = (color.rgb * shadowIntensity) + (color.rgb * intensity * (1 - shadowIntensity));\
+     }
 
 #define URP_DECLARE_SHAPE_LIGHT(index)\
     TEXTURE2D(_ShapeLightTexture##index);\

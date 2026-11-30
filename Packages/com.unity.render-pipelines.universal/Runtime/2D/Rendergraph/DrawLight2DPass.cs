@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine.Rendering.RenderGraphModule;
+using UnityEngine.Rendering.RenderGraphModule.Util;
 using CommonResourceData = UnityEngine.Rendering.Universal.UniversalResourceData;
 
 namespace UnityEngine.Rendering.Universal
@@ -79,6 +80,11 @@ namespace UnityEngine.Rendering.Universal
                     light.blendStyleIndex != blendStyleIndex)
                     continue;
 
+                // Anterra fork: deferred sprite lighting draws the remapped lights and the point lights separately.
+                if (passData.filter == LightFilter.Remapped && !SpriteDeferredLighting.IsRemappedLight(light) ||
+                    passData.filter == LightFilter.Point && SpriteDeferredLighting.IsRemappedLight(light))
+                    continue;
+
                 // Check if light is volumetric
                 if (passData.isVolumetric &&
                     (light.volumeIntensity <= 0.0f ||
@@ -140,7 +146,27 @@ namespace UnityEngine.Rendering.Universal
             internal TextureHandle[] shadowTextures;
 
             internal int lightTextureIndex;
+            internal LightFilter filter;
         }
+
+        // Anterra fork: which lights a pass draws.
+        internal enum LightFilter
+        {
+            All,
+            Remapped,   // lights evaluated on the ground and moved by the remap pass
+            Point,      // point lights, evaluated per pixel
+        }
+
+        private class RemapPassData
+        {
+            internal TextureHandle source;
+            internal Material material;
+            internal Mesh quad;
+            internal Matrix4x4 matrix;
+        }
+
+        private static readonly ProfilingSampler k_RemapSampler = new ProfilingSampler("Light2D Deferred Remap");
+        private static readonly MaterialPropertyBlock s_RemapProperties = new MaterialPropertyBlock();
 
         void InitializeRenderPass(IRasterRenderGraphBuilder builder, ContextContainer frameData, PassData passData, Renderer2DData rendererData, ref LayerBatch layerBatch, int batchIndex, bool isVolumetric = false)
         {
@@ -178,9 +204,6 @@ namespace UnityEngine.Rendering.Universal
 
         internal void Render(RenderGraph graph, ContextContainer frameData, Renderer2DData rendererData, ref LayerBatch layerBatch, int batchIndex, bool isVolumetric = false)
         {
-            Universal2DResourceData universal2DResourceData = frameData.Get<Universal2DResourceData>();
-            UniversalCameraData cameraData = frameData.Get<UniversalCameraData>();
-
             // Check for lighting in scene/prefab/preview camera 
             var isLightingActive = Renderer2D.s_IsLightingActive;
 
@@ -188,6 +211,77 @@ namespace UnityEngine.Rendering.Universal
                 isVolumetric && !layerBatch.lightStats.useVolumetricLights ||
                 !isLightingActive)
                 return;
+
+            if (!isVolumetric && SpriteDeferredLighting.IsActive(frameData, out var spriteData))
+            {
+                RenderDeferred(graph, frameData, rendererData, ref layerBatch, batchIndex, spriteData);
+                return;
+            }
+
+            AddLightPasses(graph, frameData, rendererData, ref layerBatch, batchIndex, isVolumetric, LightFilter.All, TextureHandle.nullHandle);
+        }
+
+        // Anterra fork: deferred sprite lighting (see SpriteDeferredLighting).
+        private void RenderDeferred(RenderGraph graph, ContextContainer frameData, Renderer2DData rendererData, ref LayerBatch layerBatch, int batchIndex, TextureHandle spriteData)
+        {
+            var universal2DResourceData = frameData.Get<Universal2DResourceData>();
+            var cameraData = frameData.Get<UniversalCameraData>();
+            var lightTextures = universal2DResourceData.lightTextures[batchIndex];
+
+            var anyRemapped = false;
+            for (var i = 0; i < layerBatch.activeBlendStylesIndices.Length; ++i)
+                anyRemapped |= HasRemappedLights(ref layerBatch, layerBatch.activeBlendStylesIndices[i]);
+
+            if (anyRemapped)
+            {
+                AddLightPasses(graph, frameData, rendererData, ref layerBatch, batchIndex, false, LightFilter.Remapped, spriteData);
+
+                var material = SpriteDeferredLighting.GetRemapMaterial();
+                for (var i = 0; i < lightTextures.Length; ++i)
+                {
+                    if (!HasRemappedLights(ref layerBatch, layerBatch.activeBlendStylesIndices[i]))
+                        continue;
+
+                    var desc = graph.GetTextureDesc(lightTextures[i]);
+                    desc.name = "_SpriteDataLightSource";
+                    desc.clearBuffer = false;
+                    var copy = graph.CreateTexture(desc);
+                    graph.AddCopyPass(lightTextures[i], copy, "Light2D Deferred Copy");
+
+                    using (var builder = graph.AddRasterRenderPass<RemapPassData>("Light2D Deferred Remap", out var passData, k_RemapSampler))
+                    {
+                        passData.source = copy;
+                        passData.material = material;
+                        passData.quad = SpriteDataPrepass.GetCameraQuad(cameraData.camera, out passData.matrix);
+
+                        builder.UseTexture(copy);
+                        builder.UseTexture(spriteData);
+                        builder.SetRenderAttachment(lightTextures[i], 0);
+                        builder.SetRenderFunc((RemapPassData data, RasterGraphContext context) =>
+                        {
+                            s_RemapProperties.SetTexture(SpriteDeferredLighting.k_RemapSourceID, data.source);
+                            context.cmd.DrawMesh(data.quad, data.matrix, data.material, 0, 0, s_RemapProperties);
+                        });
+                    }
+                }
+            }
+
+            AddLightPasses(graph, frameData, rendererData, ref layerBatch, batchIndex, false, LightFilter.Point, spriteData);
+        }
+
+        private static bool HasRemappedLights(ref LayerBatch layerBatch, int blendStyleIndex)
+        {
+            foreach (var light in layerBatch.lights)
+            {
+                if (light != null && light.blendStyleIndex == blendStyleIndex && SpriteDeferredLighting.IsRemappedLight(light))
+                    return true;
+            }
+            return false;
+        }
+
+        private void AddLightPasses(RenderGraph graph, ContextContainer frameData, Renderer2DData rendererData, ref LayerBatch layerBatch, int batchIndex, bool isVolumetric, LightFilter filter, TextureHandle spriteData)
+        {
+            Universal2DResourceData universal2DResourceData = frameData.Get<Universal2DResourceData>();
 
             // Render single RTs by for apis that don't support MRTs
             if (!isVolumetric && !Renderer2D.supportsMRT)
@@ -197,6 +291,9 @@ namespace UnityEngine.Rendering.Universal
                     using (var builder = graph.AddRasterRenderPass<PassData>(k_LightSRTPass, out var passData, m_ProfilingSampleSRT))
                     {
                         InitializeRenderPass(builder, frameData, passData, rendererData, ref layerBatch, batchIndex, isVolumetric);
+                        passData.filter = filter;
+                        if (spriteData.IsValid())
+                            builder.UseTexture(spriteData);
 
                         var lightTextures = universal2DResourceData.lightTextures[batchIndex];
 
@@ -217,6 +314,9 @@ namespace UnityEngine.Rendering.Universal
                 using (var builder = graph.AddRasterRenderPass<PassData>(!isVolumetric ? k_LightPass : k_LightVolumetricPass, out var passData, !isVolumetric ? m_ProfilingSampler : m_ProfilingSamplerVolume))
                 {
                     InitializeRenderPass(builder, frameData, passData, rendererData, ref layerBatch, batchIndex, isVolumetric);
+                    passData.filter = filter;
+                    if (spriteData.IsValid())
+                        builder.UseTexture(spriteData);
 
                     var lightTextures = !isVolumetric ? universal2DResourceData.lightTextures[batchIndex] : intermediateTexture;
 

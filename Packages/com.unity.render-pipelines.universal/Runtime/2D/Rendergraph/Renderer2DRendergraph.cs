@@ -654,7 +654,8 @@ namespace UnityEngine.Rendering.Universal
             Universal2DResourceData resourceData = frameData.Get<Universal2DResourceData>();
 
             var shadowDesc = new RenderTextureDescriptor(width, height);
-            shadowDesc.graphicsFormat = GraphicsFormat.B10G11R11_UFloatPack32;
+            // Anterra fork: alpha holds the shadow height (see ShadowHeight.hlsl), as in Compatibility Mode.
+            shadowDesc.graphicsFormat = GraphicsFormat.R8G8B8A8_UNorm;
             shadowDesc.autoGenerateMips = false;
 
             for (int i = 0; i < resourceData.shadowTextures.Length; ++i)

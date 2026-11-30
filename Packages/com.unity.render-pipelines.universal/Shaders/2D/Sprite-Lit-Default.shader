@@ -189,5 +189,73 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
             }
             ENDHLSL
         }
+
+        // Kept as the last pass so the indices of the passes above (used by DrawRenderer calls) don't change.
+        // Anterra fork: sprite data pass (see SpriteData.hlsl). These sprites are lit at their own position, so they
+        // write no offset. They still write coverage, so a flat sprite drawn over a depth sprite replaces its data.
+        Pass
+        {
+            Name "SpriteData"
+            Tags { "LightMode" = "AnterraSpriteData" }
+
+            HLSLPROGRAM
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/Core2D.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/SpriteData.hlsl"
+
+            #pragma vertex SpriteDataVertex
+            #pragma fragment SpriteDataFragment
+
+            // GPU Instancing
+            #pragma multi_compile_instancing
+            #pragma multi_compile _ SKINNED_SPRITE
+
+            struct Attributes
+            {
+                float3 positionOS : POSITION;
+                float2 uv : TEXCOORD0;
+                half4 color : COLOR;
+                UNITY_SKINNED_VERTEX_INPUTS
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                half4 color : COLOR;
+                float2 uv : TEXCOORD0;
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+
+            TEXTURE2D(_MainTex);
+            SAMPLER(sampler_MainTex);
+
+            // NOTE: Do not ifdef the properties here as SRP batcher can not handle different layouts.
+            CBUFFER_START(UnityPerMaterial)
+                half4 _Color;
+                half _LightDodge;
+            CBUFFER_END
+
+            Varyings SpriteDataVertex(Attributes input)
+            {
+                UNITY_SKINNED_VERTEX_COMPUTE(input);
+                SetUpSpriteInstanceProperties();
+                input.positionOS = UnityFlipSprite(input.positionOS, unity_SpriteProps.xy);
+
+                Varyings o = (Varyings)0;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+                o.positionCS = TransformObjectToHClip(input.positionOS);
+                o.uv = input.uv;
+                o.color = input.color * _Color * unity_SpriteColor;
+                return o;
+            }
+
+            half4 SpriteDataFragment(Varyings input) : SV_Target
+            {
+                const half alpha = input.color.a * SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, input.uv).a;
+                return EncodeSpriteData(0, alpha);
+            }
+            ENDHLSL
+        }
     }
 }

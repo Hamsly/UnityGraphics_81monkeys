@@ -1,3 +1,5 @@
+#ifndef ANTERRA_OFFSET_MAP_UTILITY_INCLUDED
+#define ANTERRA_OFFSET_MAP_UTILITY_INCLUDED
 
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 
@@ -23,3 +25,5 @@ float2 DecodeOffset(float4 color)
 
     return float2(round(xx),round(yy));
 }
+
+#endif

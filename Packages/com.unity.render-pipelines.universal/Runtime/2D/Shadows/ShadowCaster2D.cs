@@ -206,8 +206,9 @@ namespace UnityEngine.Rendering.Universal
 
             isStatic = m_StaticWhenBuilt || gameObject.isStatic;
 
-            // Unity sends Update only after Start, so the first registration happens in Start.
-            if (m_Started)
+            // Unity sends Update only after Start, so the first registration happens in Start. Static casters are
+            // only registered while a forced update is pending.
+            if (m_Started && (!isStatic || forceUpdate))
                 ShadowCaster2DUpdater.Add(this);
         }
 
@@ -235,7 +236,8 @@ namespace UnityEngine.Rendering.Universal
             }
 
             m_Started = true;
-            ShadowCaster2DUpdater.Add(this);
+            if (!isStatic || forceUpdate)
+                ShadowCaster2DUpdater.Add(this);
         }
 
 
@@ -279,17 +281,28 @@ namespace UnityEngine.Rendering.Universal
         public void ForceUpdate()
         {
             forceUpdate = true;
+
+            // Anterra fork: static casters only stay in the updater until their forced update has run.
+            if (isStatic && m_Started && isActiveAndEnabled)
+                ShadowCaster2DUpdater.Add(this);
         }
 
         // Called by ShadowCaster2DUpdater in the Update phase, after all Update scripts.
         internal void DoUpdate()
         {
+            // Anterra fork: a static caster has nothing to do until it is forced to update, so it leaves the updater
+            // (ForceUpdate adds it back). This also skips OnFrameUpdate, so a static sprite caster no longer picks up
+            // size or direction changes made at runtime.
+            if (isStatic && !forceUpdate)
+            {
+                ShadowCaster2DUpdater.Remove(this);
+                return;
+            }
+
             OnFrameUpdate();
 
             if (!forceUpdate)
             {
-                if (isStatic) return;
-
                 if (tick != 0)
                 {
                     tick -= 1;
@@ -330,6 +343,11 @@ namespace UnityEngine.Rendering.Universal
                 else
                     ShadowCasterGroup2DManager.RemoveGroup(this);
             }
+
+            // A static caster leaves the updater once nothing is pending. Joining a group forces another update
+            // (RegisterShadowCaster2D), which runs next frame as it did before.
+            if (isStatic && !forceUpdate)
+                ShadowCaster2DUpdater.Remove(this);
         }
 
         // Called by ShadowCaster2DUpdater in the PreLateUpdate phase, after all LateUpdate scripts, with the
