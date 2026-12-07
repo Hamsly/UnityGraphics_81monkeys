@@ -1,57 +1,44 @@
+using System.Collections;
 using System.Collections.Generic;
-#if UNITY_EDITOR
-using UnityEditor;
-#endif
+using System.Linq;
+using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace UnityEngine.Rendering.Universal
 {
-#if UNITY_EDITOR
-    [InitializeOnLoadAttribute]
-#endif
     internal class ShadowCasterGroup2DManager
     {
-        static List<ShadowCasterGroup2D> s_ShadowCasterGroups = null;
+        private static List<ShadowCasterGroup2D> shadowCasterGroups = new List<ShadowCasterGroup2D>();
+        public static List<ShadowCaster2D> ShadowCastersCulled = new List<ShadowCaster2D>();
 
-        public static List<ShadowCasterGroup2D> shadowCasterGroups { get { return s_ShadowCasterGroups; } }
+        private static List<ShadowCaster2D> dynamicShadows = new List<ShadowCaster2D>();
+        private static List<ShadowCaster2D> staticShadows = new List<ShadowCaster2D>();
+        private static List<ShadowCaster2D> persistentShadows = new List<ShadowCaster2D>();
 
-#if UNITY_EDITOR
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        static void ResetStaticsOnLoad()
+        //private static bool hasDoneInit = false;
+
+        // The previous fork subscribed in an instance constructor that was never invoked, so static casters
+        // that started before the ShadowRealm2D was initialized never reached the static quadtree.
+        static ShadowCasterGroup2DManager()
         {
-            s_ShadowCasterGroups = null;
-
-            EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;   // Probably not needed, but added just in case this might get registered again
-            EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
+            ShadowRealm2D.OnInit += OnShadowWorldInit;
         }
 
-        private static void OnPlayModeStateChanged(PlayModeStateChange state)
+        public ShadowCasterGroup2DManager()
         {
-            if (s_ShadowCasterGroups != null && (state == PlayModeStateChange.ExitingEditMode || state == PlayModeStateChange.ExitingPlayMode))
-                s_ShadowCasterGroups.Clear();
         }
-#endif
 
-        public static void CacheValues()
+        public static void UnregisterStaticShadow(ShadowCaster2D shadowCaster)
         {
-            if (shadowCasterGroups != null)
-            {
-                for (int i = 0; i < shadowCasterGroups.Count; i++)
-                {
-                    if (shadowCasterGroups[i] != null)
-                        shadowCasterGroups[i].CacheValues();
-                }
-            }
+            staticShadows.Remove(shadowCaster);
         }
 
         public static void AddShadowCasterGroupToList(ShadowCasterGroup2D shadowCaster, List<ShadowCasterGroup2D> list)
         {
-            if (list.Contains(shadowCaster))
-                return;
-
-            int positionToInsert = 0;
+            var positionToInsert = 0;
             for (positionToInsert = 0; positionToInsert < list.Count; positionToInsert++)
             {
-                if (shadowCaster.m_Priority < list[positionToInsert].m_Priority)
+                if (shadowCaster.GetShadowGroup() == list[positionToInsert].GetShadowGroup())
                     break;
             }
 
@@ -63,62 +50,178 @@ namespace UnityEngine.Rendering.Universal
             list.Remove(shadowCaster);
         }
 
-        static CompositeShadowCaster2D FindTopMostCompositeShadowCaster(ShadowCaster2D shadowCaster)
+        private void OnSceneUnloaded(Scene scene)
         {
-            CompositeShadowCaster2D retGroup = null;
+            ClearAllStaticShadowReferences();
+        }
 
-            Transform transformToCheck = shadowCaster.transform.parent;
-            while (transformToCheck != null)
+        private static void OnShadowWorldInit()
+        {
+            foreach (var caster in staticShadows)
             {
-                CompositeShadowCaster2D currentGroup;
-                if (transformToCheck.TryGetComponent<CompositeShadowCaster2D>(out currentGroup))
-                    retGroup = currentGroup;
-
-                transformToCheck = transformToCheck.parent;
+                ShadowRealm2D.Instance.RegisterStaticShadow(caster);
             }
+        }
 
+        // Anterra fork: one GetComponentsInParent call instead of a TryGetComponent per ancestor. Casters run this every
+        // 16 frames and sit under deep hierarchies, so it was most of their update cost. Same result: the topmost
+        // CompositeShadowCaster2D above the caster.
+        static readonly List<CompositeShadowCaster2D> s_CompositeBuffer = new List<CompositeShadowCaster2D>();
+
+        static CompositeShadowCaster2D FindTopMostCompositeShadowCaster(ShadowCaster2D shadowMeshCaster)
+        {
+            var parent = shadowMeshCaster.transform.parent;
+            if (parent == null)
+                return null;
+
+            // Ordered from the parent up to the root. The caster is active, so all of its ancestors are.
+            parent.GetComponentsInParent(false, s_CompositeBuffer);
+            var count = s_CompositeBuffer.Count;
+            if (count == 0)
+                return null;
+
+            var retGroup = s_CompositeBuffer[count - 1];
+            s_CompositeBuffer.Clear();
             return retGroup;
         }
 
-        public static int GetRendereringPriority(ShadowCaster2D shadowCaster)
+        public static bool AddToShadowCasterGroup(ShadowCaster2D shadowCaster2D, ref ShadowCasterGroup2D shadowCasterGroup)
         {
-            int sortingOrder = 0;
-            // This should take sorting groups into account, but doesn't as there isn't a way to do this at the moment.
-            Renderer renderer;
-            if (shadowCaster.TryGetComponent<Renderer>(out renderer))
-                sortingOrder = renderer.sortingOrder;
+            var newShadowCasterGroup = FindTopMostCompositeShadowCaster(shadowCaster2D) as ShadowCasterGroup2D;
 
-            return sortingOrder;
-        }
-
-        public static bool AddToShadowCasterGroup(ShadowCaster2D shadowCaster, ref ShadowCasterGroup2D shadowCasterGroup, ref int priority)
-        {
-            ShadowCasterGroup2D newShadowCasterGroup = FindTopMostCompositeShadowCaster(shadowCaster) as ShadowCasterGroup2D;
-            int newPriority = 0;
             if (newShadowCasterGroup == null)
-            {
-                newPriority = GetRendereringPriority(shadowCaster);
-                shadowCaster.TryGetComponent<ShadowCasterGroup2D>(out newShadowCasterGroup);
-            }
+                newShadowCasterGroup = shadowCaster2D.GetComponent<ShadowCaster2D>();
 
-            if (newShadowCasterGroup != null && (shadowCasterGroup != newShadowCasterGroup || priority != newPriority))
-            {
-                newShadowCasterGroup.RegisterShadowCaster2D(shadowCaster);
-                shadowCasterGroup = newShadowCasterGroup;
-                priority = newPriority;
-                return true;
-            }
+            if (newShadowCasterGroup == null || shadowCasterGroup == newShadowCasterGroup) return false;
 
-            return false;
+            newShadowCasterGroup.RegisterShadowCaster2D(shadowCaster2D);
+            shadowCasterGroup = newShadowCasterGroup;
+            return true;
+
         }
 
-        public static void RemoveFromShadowCasterGroup(ShadowCaster2D shadowCaster, ShadowCasterGroup2D shadowCasterGroup)
+        public static void RegisterStaticShadow(ShadowCaster2D shadowCaster)
+        {
+            if (!staticShadows.Contains(shadowCaster))
+            {
+                staticShadows.Add(shadowCaster);
+            }
+
+            if (ShadowRealm2D.Instance is { HasDoneInit: true })
+            {
+                ShadowRealm2D.Instance.RegisterStaticShadow(shadowCaster);
+            }
+        }
+
+        public static void RegisterDynamicShadow(ShadowCaster2D shadowCaster)
+        {
+            if (!dynamicShadows.Contains(shadowCaster))
+            {
+                dynamicShadows.Add(shadowCaster);
+            }
+        }
+
+        public static void RegisterPersistentShadow(ShadowCaster2D shadowCaster)
+        {
+            if (!persistentShadows.Contains(shadowCaster))
+            {
+                persistentShadows.Add(shadowCaster);
+            }
+        }
+
+        public static void UnregisterDynamicShadow(ShadowCaster2D shadowCaster)
+        {
+            dynamicShadows.Remove(shadowCaster);
+        }
+
+        public static void UnregisterPersistentShadow(ShadowCaster2D shadowCaster)
+        {
+            persistentShadows.Remove(shadowCaster);
+
+        }
+
+        public static List<ShadowCaster2D> GetDynamicShadows()
+        {
+            return dynamicShadows;
+        }
+
+        public static void ClearAllStaticShadowReferences()
+        {
+            staticShadows?.Clear();
+        }
+
+        // Per-frame caches derived from ShadowCastersCulled. Cleared whenever the culled set is rebuilt.
+        private static readonly Dictionary<int, bool> s_LayerHasShadows = new Dictionary<int, bool>();
+        private static readonly Dictionary<int, ulong> s_LayerSignature = new Dictionary<int, ulong>();
+
+        /// <summary>
+        /// True if any culled shadow caster applies to the sorting layer with the given id.
+        /// </summary>
+        internal static bool HasShadowCastersForLayer(int layerId)
+        {
+            if (s_LayerHasShadows.TryGetValue(layerId, out var result))
+                return result;
+
+            result = false;
+            for (var i = 0; i < ShadowCastersCulled.Count; i++)
+            {
+                var caster = ShadowCastersCulled[i];
+                if (caster != null && caster.CastsShadows && caster.IsShadowedLayer(layerId))
+                {
+                    result = true;
+                    break;
+                }
+            }
+
+            s_LayerHasShadows[layerId] = result;
+            return result;
+        }
+
+        /// <summary>
+        /// Order independent hash of the set of culled shadow casters that apply to a sorting layer.
+        /// Two layers with the same signature can share a light batch.
+        /// </summary>
+        internal static ulong GetShadowSignatureForLayer(int layerId)
+        {
+            if (s_LayerSignature.TryGetValue(layerId, out var signature))
+                return signature;
+
+            signature = 0;
+            for (var i = 0; i < ShadowCastersCulled.Count; i++)
+            {
+                var caster = ShadowCastersCulled[i];
+                if (caster != null && caster.IsShadowedLayer(layerId))
+                {
+                    // Scramble the id so that XOR of ids doesn't cancel structure.
+                    ulong x = EntityId.ToULong(caster.GetEntityId()) + 0x9E3779B97F4A7C15UL;
+                    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9UL;
+                    x = (x ^ (x >> 27)) * 0x94D049BB133111EBUL;
+                    signature ^= x ^ (x >> 31);
+                }
+            }
+
+            s_LayerSignature[layerId] = signature;
+            return signature;
+        }
+
+        public static void OptimizeShadows(Rect cameraBounds)
+        {
+            s_LayerHasShadows.Clear();
+            s_LayerSignature.Clear();
+
+            ShadowCastersCulled.Clear();
+            ShadowCastersCulled.AddRange(persistentShadows);
+
+            if (ShadowRealm2D.Instance != null)
+            {
+                ShadowRealm2D.Instance.GetShadowCasters(ref ShadowCastersCulled,cameraBounds);
+            }
+        }
+
+        public static void RemoveFromShadowCasterGroup(ShadowCaster2D shadowMeshCaster, ShadowCasterGroup2D shadowCasterGroup)
         {
             if (shadowCasterGroup != null)
-                shadowCasterGroup.UnregisterShadowCaster2D(shadowCaster);
-
-            if (shadowCasterGroup == shadowCaster)
-                RemoveGroup(shadowCasterGroup);
+                shadowCasterGroup.UnregisterShadowCaster2D(shadowMeshCaster);
         }
 
         public static void AddGroup(ShadowCasterGroup2D group)
@@ -126,16 +229,14 @@ namespace UnityEngine.Rendering.Universal
             if (group == null)
                 return;
 
-            if (s_ShadowCasterGroups == null)
-                s_ShadowCasterGroups = new List<ShadowCasterGroup2D>();
-
-            AddShadowCasterGroupToList(group, s_ShadowCasterGroups);
+            AddShadowCasterGroupToList(group, shadowCasterGroups);
         }
 
         public static void RemoveGroup(ShadowCasterGroup2D group)
         {
-            if (group != null && s_ShadowCasterGroups != null)
-                RemoveShadowCasterGroupFromList(group, s_ShadowCasterGroups);
+            if (group != null && shadowCasterGroups != null)
+                RemoveShadowCasterGroupFromList(group, shadowCasterGroups);
         }
+
     }
 }

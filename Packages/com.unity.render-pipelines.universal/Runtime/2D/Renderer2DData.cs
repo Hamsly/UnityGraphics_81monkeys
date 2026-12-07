@@ -112,14 +112,7 @@ namespace UnityEngine.Rendering.Universal
 
             lightMaterials.Clear();
 
-            CoreUtils.Destroy(spriteSelfShadowMaterial);
-            CoreUtils.Destroy(spriteUnshadowMaterial);
-            CoreUtils.Destroy(spriteSelfShadowMaterialSkinned);
-            CoreUtils.Destroy(spriteUnshadowMaterialSkinned);
-            CoreUtils.Destroy(geometrySelfShadowMaterial);
-            CoreUtils.Destroy(geometryUnshadowMaterial);
-            CoreUtils.Destroy(projectedShadowMaterial);
-            CoreUtils.Destroy(projectedUnshadowMaterial);
+            DestroyShadowMaterials();
         }
 
         /// <summary>
@@ -129,15 +122,84 @@ namespace UnityEngine.Rendering.Universal
         {
             base.OnEnable();
 
-            geometrySelfShadowMaterial = null;
-            geometryUnshadowMaterial = null;
+            RebuildMaterials();
+        }
 
-            spriteSelfShadowMaterial = null;
-            spriteUnshadowMaterial = null;
-            spriteSelfShadowMaterialSkinned = null;
-            spriteUnshadowMaterialSkinned = null;
-            projectedShadowMaterial = null;
-            projectedUnshadowMaterial = null;
+        // ---- Custom shadow system (Anterra fork) ----
+        const int k_TotalShadowMaterials = 256;
+
+        public enum ShadowMaterialTypes
+        {
+            MeshShadows = 0,
+            SpriteShadow = 1,
+            SpriteShadowSimple = 2,
+
+            Count,
+
+            Custom
+        }
+
+        internal Material[,] shadowMaterials { get; private set; }
+        internal Material[] removeSelfShadowMaterials { get; private set; }
+        Material m_PostRenderShadowMaterial;
+
+        void DestroyShadowMaterials()
+        {
+            if (shadowMaterials != null)
+            {
+                foreach (var mat in shadowMaterials)
+                    CoreUtils.Destroy(mat);
+                shadowMaterials = null;
+            }
+
+            if (removeSelfShadowMaterials != null)
+            {
+                foreach (var mat in removeSelfShadowMaterials)
+                    CoreUtils.Destroy(mat);
+                removeSelfShadowMaterials = null;
+            }
+
+            CoreUtils.Destroy(m_PostRenderShadowMaterial);
+            m_PostRenderShadowMaterial = null;
+        }
+
+        /// <summary>
+        /// Discards all cached shadow materials. They are recreated lazily on use.
+        /// </summary>
+        public void RebuildMaterials()
+        {
+            DestroyShadowMaterials();
+            shadowMaterials = new Material[(int)ShadowMaterialTypes.Count, k_TotalShadowMaterials];
+            removeSelfShadowMaterials = new Material[k_TotalShadowMaterials];
+        }
+
+        internal Shader GetShaderType(ShadowMaterialTypes shadowMaterialType)
+        {
+            if (!GraphicsSettings.TryGetRenderPipelineSettings<Renderer2DResources>(out var resources))
+                return null;
+
+            switch (shadowMaterialType)
+            {
+                case ShadowMaterialTypes.MeshShadows: return resources.shadowMeshGroupShader;
+                case ShadowMaterialTypes.SpriteShadow: return resources.shadowSpriteGroupShader;
+                case ShadowMaterialTypes.SpriteShadowSimple: return resources.shadowSpriteSimpleGroupShader;
+            }
+
+            return null;
+        }
+
+        internal Shader removeSelfShadowShader =>
+            GraphicsSettings.TryGetRenderPipelineSettings<Renderer2DResources>(out var resources) ? resources.removeSelfShadowShader : null;
+
+        internal Material GetPostRenderShadowMaterial()
+        {
+            if (m_PostRenderShadowMaterial == null &&
+                GraphicsSettings.TryGetRenderPipelineSettings<Renderer2DResources>(out var resources))
+            {
+                m_PostRenderShadowMaterial = CoreUtils.CreateEngineMaterial(resources.postRenderShadowShader);
+            }
+
+            return m_PostRenderShadowMaterial;
         }
 
         // transient data
@@ -156,14 +218,6 @@ namespace UnityEngine.Rendering.Universal
             }
             lightMaterials.Clear();
         }
-        internal Material spriteSelfShadowMaterial { get; set; }
-        internal Material spriteUnshadowMaterial { get; set; }
-        internal Material spriteSelfShadowMaterialSkinned { get; set; }
-        internal Material spriteUnshadowMaterialSkinned { get; set; }
-        internal Material geometrySelfShadowMaterial { get; set; }
-        internal Material geometryUnshadowMaterial { get; set; }
-        internal Material projectedShadowMaterial { get; set; }
-        internal Material projectedUnshadowMaterial { get; set; }
 
         internal RTHandle normalsRenderTarget;
         internal RTHandle cameraSortingLayerRenderTarget;

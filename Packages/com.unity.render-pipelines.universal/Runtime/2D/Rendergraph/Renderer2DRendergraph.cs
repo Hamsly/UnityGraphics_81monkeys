@@ -700,7 +700,8 @@ namespace UnityEngine.Rendering.Universal
             var layerBatches = frameData.Get<Universal2DRenderingData>().layerBatches;
 
             var shadowDesc = new RenderTextureDescriptor(width, height);
-            shadowDesc.graphicsFormat = GraphicsFormat.B10G11R11_UFloatPack32;
+            // Anterra fork: alpha holds the shadow height (see ShadowHeight.hlsl), as in Compatibility Mode.
+            shadowDesc.graphicsFormat = GraphicsFormat.R8G8B8A8_UNorm;
             shadowDesc.autoGenerateMips = false;
 
             for (int i = 0; i < resourceData.shadowTextures.Length; ++i)
@@ -909,8 +910,7 @@ namespace UnityEngine.Rendering.Universal
                 culledLights[i].CacheValues();
             }
 
-            ShadowCasterGroup2DManager.CacheValues();
-            ShadowRendering.CallOnBeforeRender(cameraData.camera, renderingData.lightCullResult);
+            ShadowRendering.PrepareShadows(cameraData.camera);
 
             RendererLighting.lightBatch.Reset();
         }
@@ -989,6 +989,7 @@ namespace UnityEngine.Rendering.Universal
 #endif
 
             // Default Render Pass
+            var copiedSortingLayerInLastBatch = false;
             for (var i = 0; i < batchCount; i++)
             {
                 RecordCustomRenderGraphPasses(renderGraph, RenderPassEvent2D.BeforeRenderingSprites, i);
@@ -1012,9 +1013,15 @@ namespace UnityEngine.Rendering.Universal
                     if (layerBatch.IsValueWithinLayerRange(cameraSortingLayerBoundsIndex))
                     {
                         m_CopyCameraSortingLayerPass.Render(renderGraph, frameData);
+                        copiedSortingLayerInLastBatch = i == batchCount - 1;
                     }
                 }
             }
+
+            // Anterra fork: copy the camera sorting layer texture again once every layer has been drawn, so effects rendered
+            // after the 2D renderer (rain distortion, water) and the next frame's early layers see the complete image.
+            if (m_Renderer2DData.useCameraSortingLayerTexture && batchCount > 0 && !copiedSortingLayerInLastBatch)
+                m_CopyCameraSortingLayerPass.Render(renderGraph, frameData);
 
             if (RequiresDepthCopyPass())
                 m_CopyDepthPass?.Render(renderGraph, frameData, commonResourceData.cameraDepthTexture, commonResourceData.activeDepthTexture, true);

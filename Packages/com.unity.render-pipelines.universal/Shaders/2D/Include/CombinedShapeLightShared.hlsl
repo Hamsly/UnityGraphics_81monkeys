@@ -3,9 +3,36 @@
 
 #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/LightingUtility.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/ShapeLightVariables.hlsl"
+// Anterra fork: shaders written for URP 11 include this file after Core.hlsl only, so pull in the 2D data structs here.
+#include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/InputData2D.hlsl"
+#include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/SurfaceData2D.hlsl"
 #if defined(DEBUG_DISPLAY)
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Debug/Debugging2D.hlsl"
 #endif
+
+// Anterra fork: helpers used by the light dodge blend below (kept for custom shaders that include this file).
+half GetLuminance(half4 color)
+{
+    return 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+}
+
+half3 HSVToRGB(half3 c)
+{
+    half4 K = half4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+    half3 p = abs(frac(c.xxx + K.xyz) * 6.0 - K.www);
+    return c.z * lerp(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+half3 RGBToHSV(half3 c)
+{
+    half4 K = half4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    half4 p = lerp(half4(c.bg, K.wz), half4(c.gb, K.xy), step(c.b, c.g));
+    half4 q = lerp(half4(p.xyw, c.r), half4(c.r, p.yzx), step(p.x, c.r));
+
+    half d = q.x - min(q.w, q.y);
+    half e = 1.0e-10;
+    return half3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
 
 half4 CombinedShapeLightShared(in SurfaceData2D surfaceData, in InputData2D inputData)
 {
@@ -108,8 +135,26 @@ half4 CombinedShapeLightShared(in SurfaceData2D surfaceData, in InputData2D inpu
     finalOutput = _HDREmulationScale * (color * finalModulate + finalAdditve);
 #endif
 
+    // Anterra fork: where the light is brighter than the sprite, blend back towards the unlit color so bright lights don't blow out sprite detail.
+    half baseLum = GetLuminance(color);
+    half finalLum = GetLuminance(finalOutput);
+    if (baseLum <= finalLum)
+    {
+        half dodge = min((finalLum - baseLum) * 1.1, 0.5);
+        finalOutput = finalOutput + ((color - finalOutput) * dodge);
+    }
+
     finalOutput.a = alpha;
 
     return max(0, finalOutput);
+}
+// Anterra fork: URP 11 signature, kept so existing custom shaders compile unchanged.
+half4 CombinedShapeLightShared(half4 color, half4 mask, half2 lightingUV)
+{
+    SurfaceData2D surfaceData;
+    InputData2D inputData;
+    InitializeSurfaceData(color.rgb, color.a, mask, surfaceData);
+    InitializeInputData(float2(0, 0), lightingUV, inputData);
+    return CombinedShapeLightShared(surfaceData, inputData);
 }
 #endif

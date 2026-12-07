@@ -6,6 +6,7 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
         _MaskTex("Mask", 2D) = "white" {}
         _NormalMap("Normal Map", 2D) = "bump" {}
         [MaterialToggle] _ZWrite("ZWrite", Float) = 0
+        _LightDodge("LightDodge", Float) = 0
 
         // Legacy properties. They're here so that materials using this shader can gracefully fallback to the legacy sprite shader.
         [HideInInspector] _Color("Tint", Color) = (1,1,1,1)
@@ -57,6 +58,7 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
             // NOTE: Do not ifdef the properties here as SRP batcher can not handle different layouts.
             CBUFFER_START(UnityPerMaterial)
                 half4 _Color;
+                half _LightDodge;
             CBUFFER_END
 
             Varyings LitVertex(Attributes input)
@@ -73,7 +75,10 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
 
             half4 LitFragment(Varyings input) : SV_Target
             {
-                return CommonLitFragment(input, input.color);
+                half4 lit = CommonLitFragment(input, input.color);
+                // Anterra fork: _LightDodge fades the lighting out and shows the unlit sprite.
+                half4 unlit = input.color * SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, input.uv);
+                return lerp(lit, unlit, saturate(_LightDodge));
             }
             ENDHLSL
         }
@@ -110,6 +115,7 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
             // NOTE: Do not ifdef the properties here as SRP batcher can not handle different layouts.
             CBUFFER_START( UnityPerMaterial )
                 half4 _Color;
+                half _LightDodge;
             CBUFFER_END
 
             Varyings NormalsRenderingVertex(Attributes input)
@@ -166,6 +172,7 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
             // NOTE: Do not ifdef the properties here as SRP batcher can not handle different layouts.
             CBUFFER_START(UnityPerMaterial)
                 half4 _Color;
+                half _LightDodge;
             CBUFFER_END
 
             Varyings UnlitVertex(Attributes input)
@@ -182,6 +189,83 @@ Shader "Universal Render Pipeline/2D/Sprite-Lit-Default"
             half4 UnlitFragment(Varyings input) : SV_Target
             {
                 return CommonUnlitFragment(input, input.color);
+            }
+            ENDHLSL
+        }
+
+        // Kept as the last pass so the indices of the passes above (used by DrawRenderer calls) don't change.
+        // Anterra fork: sprite data pass (see SpriteData.hlsl). These sprites are lit at their own position, so they
+        // write no offset. They still write coverage, so a flat sprite drawn over a depth sprite replaces its data.
+        Pass
+        {
+            Name "SpriteData"
+            Tags { "LightMode" = "AnterraSpriteData" }
+
+            HLSLPROGRAM
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/Core2D.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/SpriteData.hlsl"
+
+            #pragma vertex SpriteDataVertex
+            #pragma fragment SpriteDataFragment
+
+            // GPU Instancing
+            #pragma multi_compile_instancing
+            #pragma multi_compile _ SKINNED_SPRITE
+
+            struct Attributes
+            {
+                float3 positionOS : POSITION;
+                float2 uv : TEXCOORD0;
+                half4 color : COLOR;
+                UNITY_SKINNED_VERTEX_INPUTS
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                half4 color : COLOR;
+                float2 uv : TEXCOORD0;
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+
+            TEXTURE2D(_MainTex);
+            SAMPLER(sampler_MainTex);
+
+            // NOTE: Do not ifdef the properties here as SRP batcher can not handle different layouts.
+            CBUFFER_START(UnityPerMaterial)
+                half4 _Color;
+                half _LightDodge;
+            CBUFFER_END
+
+            Varyings SpriteDataVertex(Attributes input)
+            {
+                UNITY_SKINNED_VERTEX_COMPUTE(input);
+                SetUpSpriteInstanceProperties();
+                input.positionOS = UnityFlipSprite(input.positionOS, unity_SpriteProps.xy);
+
+                Varyings o = (Varyings)0;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+                o.positionCS = TransformObjectToHClip(input.positionOS);
+                o.uv = input.uv;
+                o.color = input.color * _Color * unity_SpriteColor;
+                return o;
+            }
+
+            struct SpriteDataOutput
+            {
+                half4 data : SV_Target0;
+                float4 owner : SV_Target1; // SpriteDataOwner
+            };
+
+            SpriteDataOutput SpriteDataFragment(Varyings input)
+            {
+                const half alpha = input.color.a * SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, input.uv).a;
+                SpriteDataOutput o;
+                o.data = EncodeSpriteData(0, alpha);
+                o.owner = SpriteDataOwner();
+                return o;
             }
             ENDHLSL
         }

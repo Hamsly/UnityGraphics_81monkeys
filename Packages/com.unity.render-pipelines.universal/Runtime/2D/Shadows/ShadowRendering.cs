@@ -1,511 +1,581 @@
-using System;
 using System.Collections.Generic;
 using UnityEngine.Experimental.Rendering;
-using Unity.Collections;
-using UnityEngine.Rendering.Universal.U2D.Profiler;
-
-#if USING_SPRITESHAPE
-using UnityEngine.U2D;
-#endif
-
-#if USING_2DANIMATION
-using UnityEngine.U2D.Animation;
-#endif
-
-#if UNITY_EDITOR
-using UnityEditor;
-#endif
+using UnityEngine.Rendering;
 
 namespace UnityEngine.Rendering.Universal
 {
-    // TODO: Culling of shadow casters, rotate color channels for shadow casting, check get material functions.
+    /// <summary>
+    /// Renders the per light shadow textures for the custom (height based) 2D shadow system.
+    /// All work is expressed with plain CommandBuffers so that it can be driven by both the
+    /// Compatibility Mode passes and by Render Graph unsafe passes.
+    /// </summary>
     internal static class ShadowRendering
     {
-        internal enum ShadowTestType
-        {
-            Always,
-            Unshadow,
-        }
-
         private static readonly int k_LightPosID = Shader.PropertyToID("_LightPos");
-        private static readonly int k_ShadowRadiusID = Shader.PropertyToID("_ShadowRadius");
-        private static readonly int k_ShadowColorMaskID = Shader.PropertyToID("_ShadowColorMask");
-        private static readonly int k_ShadowModelMatrixID = Shader.PropertyToID("_ShadowModelMatrix");
-        private static readonly int k_ShadowModelInvMatrixID = Shader.PropertyToID("_ShadowModelInvMatrix");
-        private static readonly int k_ShadowModelScaleID = Shader.PropertyToID("_ShadowModelScale");
-        private static readonly int k_ShadowContractionDistanceID = Shader.PropertyToID("_ShadowContractionDistance");
-        private static readonly int k_ShadowAlphaCutoffID = Shader.PropertyToID("_ShadowAlphaCutoff");
-        private static readonly int k_SoftShadowAngle = Shader.PropertyToID("_SoftShadowAngle");
-        private static readonly int k_ShadowSoftnessFalloffIntensityID = Shader.PropertyToID("_ShadowSoftnessFalloffIntensity");
-        private static readonly int k_ShadowShadowColorID = Shader.PropertyToID("_ShadowColor");
-        private static readonly int k_ShadowUnshadowColorID = Shader.PropertyToID("_UnshadowColor");
+        private static readonly int k_ShadowTexID = Shader.PropertyToID("_ShadowTex");
 
+        private static readonly int k_MainTex_TexelSize = Shader.PropertyToID("_MainTex_TexelSize");
+        private static readonly int k_BlurStrength = Shader.PropertyToID("_BlurStrength");
 
-        private static readonly float k_MaxShadowSoftnessAngle = 15;
-        private static readonly Color k_ShadowColorLookup = new Color(0, 0, 1, 0);
-        private static readonly Color k_UnshadowColorLookup = new Color(0, 1, 0, 0);
+        private const float k_BlurStrength_Value = 2;
 
-        static readonly string k_NotTransformable = "NOT_TRANSFORMABLE";
+        // Anterra fork: shadow caster IDs replace the stencil shadow groups (see ShadowCasterID.hlsl). A second render
+        // target collects the lowest and highest caster ID of the shadows on each pixel, and a silhouette only
+        // removes the shadow where all of it is its own caster's. This doesn't depend on draw order or on a material
+        // per group, so casters of different groups can share materials and batches.
+        private static readonly int k_ShadowCasterIDID = Shader.PropertyToID("_ShadowCasterID");
+        private static readonly int k_ShadowCasterIDsID = Shader.PropertyToID("_ShadowCasterIDs");
+        private static readonly RenderTargetIdentifier[] s_WorkingTargets = new RenderTargetIdentifier[2];
+        private static GraphicsFormat s_CasterIDFormat = GraphicsFormat.None;
 
-        private static Material CreateMaterial(Shader shader, int offset, int pass)
+        /// <summary>
+        /// The shadow caster ID of a shadow group, as the shaders read it: n / 65535 with n in 1..65534.
+        /// </summary>
+        internal static float CasterID(int shadowGroup)
         {
-            Material material = CoreUtils.CreateEngineMaterial(shader);
-            material.SetInt(k_ShadowColorMaskID, 1 << (offset + 1));
-            material.SetPass(pass);
-
-            return material;
+            return ((uint)shadowGroup % 65534u + 1u) / 65535f;
         }
 
-        private static Material GetProjectedShadowMaterial(
-            Material material,
-            Func<Renderer2DResources, Shader> shaderFunc,
-            int offset, int pass)
+        private static int[] m_RenderTargetIds = null;
+
+        private static readonly List<ShadowCaster2D> s_LightCasters = new List<ShadowCaster2D>(128);
+        private static readonly List<ShadowCaster2D> s_Silhouettes = new List<ShadowCaster2D>(128);
+
+        // Anterra fork: the camera being rendered, for the light area clear and blur.
+        private static Camera s_Camera;
+        private static int s_LightPassCount;
+        private static Mesh s_UnitQuad;
+        private static readonly int k_ShadowWorkingTexID = Shader.PropertyToID("_ShadowWorkingTex");
+        private static readonly int k_ShadowAreaTexelSizeID = Shader.PropertyToID("_ShadowAreaTexelSize");
+
+        private const int k_PassBlurFullScreen = 0;
+        private const int k_PassBlurArea = 1;
+        private const int k_PassClearArea = 2;
+
+        // Shadow2DRemoveSelf pass that removes the shadows of every caster at once from _SpriteDataOwnerTexture.
+        private const int k_PassRemoveSelfOwners = 1;
+
+        // Render Graph: set by DrawShadow2DPass while it renders with the sprite data pre-pass's owner texture bound.
+        // Compatibility Mode uses SpriteDataPrepass.s_OwnerCamera instead.
+        internal static bool s_OwnerTextureBound;
+
+        // Changes with every camera render, so each caster checks its silhouette materials once per render.
+        internal static int s_PrepareVersion;
+
+        /// <summary>
+        /// Anterra fork: copies of one light's caster ID target and shadow texture, for SpriteHeightDebug's light views.
+        /// </summary>
+        internal sealed class DebugCapture
         {
+            internal RenderTexture casterIDs;
+            internal RenderTexture shadow;
+            internal int version = -1;      // s_PrepareVersion of the camera render that wrote it
+            internal int layer;             // sorting layer the shadows were rendered for
+            internal Vector4 lightRect;     // world space square the light reads (x min, y min, x max, y max)
+            internal bool areaOnly;         // only the light's square was cleared, so the rest is stale
 
-#if !UNITY_EDITOR // In standalone builds, shaders are never changed. We can early exit
-            if (material != null)
-                return material;
-#endif
-
-            if (!GraphicsSettings.TryGetRenderPipelineSettings<Renderer2DResources>(out var renderer2DResources))
-                return null;
-
-            var shader = shaderFunc(renderer2DResources);
-
-            if (material != null)
+            // The casters the light drew, for the window's legend.
+            internal readonly List<ShadowCaster2D> casters = new List<ShadowCaster2D>();
+            internal void Release()
             {
-                if (material.shader != shader)
-                    material = null;
-            }
-
-            if (material == null)
-            {
-                material = CoreUtils.CreateEngineMaterial(shader);
-                material.SetInt(k_ShadowColorMaskID, 1 << (offset + 1));
-                material.SetPass(pass);
-            }
-
-            return material;
-        }
-
-        internal static Material GetProjectedShadowMaterial(this Renderer2DData rendererData)
-        {
-            rendererData.projectedShadowMaterial = GetProjectedShadowMaterial(
-                rendererData.projectedShadowMaterial,
-                r => r.projectedShadowShader,
-                0, 0);
-
-            return rendererData.projectedShadowMaterial;
-        }
-
-        internal static Material GetProjectedUnshadowMaterial(this Renderer2DData rendererData)
-        {
-            rendererData.projectedUnshadowMaterial = GetProjectedShadowMaterial(
-                rendererData.projectedUnshadowMaterial,
-                r => r.projectedShadowShader,
-                1, 1);
-
-            return rendererData.projectedUnshadowMaterial;
-        }
-
-        private static Material GetSpriteShadowMaterial(this Renderer2DData rendererData)
-        {
-            rendererData.spriteSelfShadowMaterial = GetProjectedShadowMaterial(
-                rendererData.spriteSelfShadowMaterial,
-                r => r.spriteShadowShader,
-                0, 0);
-
-            return rendererData.spriteSelfShadowMaterial;
-        }
-
-        private static Material GetSpriteUnshadowMaterial(this Renderer2DData rendererData)
-        {
-            rendererData.spriteUnshadowMaterial = GetProjectedShadowMaterial(
-                rendererData.spriteUnshadowMaterial,
-                r => r.spriteUnshadowShader,
-                1, 0);
-
-            return rendererData.spriteUnshadowMaterial;
-        }
-
-#if USING_2DANIMATION
-        private const string k_SkinnedSpriteKeyword = "SKINNED_SPRITE";
-
-        private static Material GetSpriteShadowMaterialSkinned(this Renderer2DData rendererData)
-        {
-            if (rendererData.spriteSelfShadowMaterialSkinned != null)
-                return rendererData.spriteSelfShadowMaterialSkinned;
-
-            var baseMaterial = rendererData.GetSpriteShadowMaterial();
-            if (baseMaterial == null || !baseMaterial.shader.isSupported)
-                return null;
-
-            rendererData.spriteSelfShadowMaterialSkinned = new Material(baseMaterial);
-            rendererData.spriteSelfShadowMaterialSkinned.EnableKeyword(k_SkinnedSpriteKeyword);
-            return rendererData.spriteSelfShadowMaterialSkinned;
-        }
-
-        private static Material GetSpriteUnshadowMaterialSkinned(this Renderer2DData rendererData)
-        {
-            if (rendererData.spriteUnshadowMaterialSkinned != null)
-                return rendererData.spriteUnshadowMaterialSkinned;
-
-            var baseMaterial = rendererData.GetSpriteUnshadowMaterial();
-            if (baseMaterial == null || !baseMaterial.shader.isSupported)
-                return null;
-
-            rendererData.spriteUnshadowMaterialSkinned = new Material(baseMaterial);
-            rendererData.spriteUnshadowMaterialSkinned.EnableKeyword(k_SkinnedSpriteKeyword);
-            return rendererData.spriteUnshadowMaterialSkinned;
-        }
-#endif
-
-        private static Material GetGeometryShadowMaterial(this Renderer2DData rendererData)
-        {
-            rendererData.geometrySelfShadowMaterial = GetProjectedShadowMaterial(
-                rendererData.geometrySelfShadowMaterial,
-                r => r.geometryShadowShader,
-                0, 0);
-
-            return rendererData.geometrySelfShadowMaterial;
-        }
-
-        private static Material GetGeometryUnshadowMaterial(this Renderer2DData rendererData)
-        {
-            rendererData.geometryUnshadowMaterial = GetProjectedShadowMaterial(
-                rendererData.geometryUnshadowMaterial,
-                r => r.geometryUnshadowShader,
-                1, 0);
-
-            return rendererData.geometryUnshadowMaterial;
-        }
-
-        private static void CalculateFrustumCornersPerspective(Camera camera, float distance, NativeArray<Vector3> corners)
-        {
-            float verticalFieldOfView = camera.fieldOfView;  // This will need to be converted if user direction is allowed
-
-            float halfHeight = Mathf.Tan(0.5f * verticalFieldOfView * Mathf.Deg2Rad) * distance;
-            float halfWidth = halfHeight * camera.aspect;
-
-            corners[0] = new Vector3(halfWidth, halfHeight, distance);
-            corners[1] = new Vector3(halfWidth, -halfHeight, distance);
-            corners[2] = new Vector3(-halfWidth, halfHeight, distance);
-            corners[3] = new Vector3(-halfWidth, -halfHeight, distance);
-        }
-
-        private static void CalculateFrustumCornersOrthographic(Camera camera, float distance, NativeArray<Vector3> corners)
-        {
-            float halfHeight = camera.orthographicSize;
-            float halfWidth = halfHeight * camera.aspect;
-
-            corners[0] = new Vector3(halfWidth, halfHeight, distance);
-            corners[1] = new Vector3(halfWidth, -halfHeight, distance);
-            corners[2] = new Vector3(-halfWidth, halfHeight, distance);
-            corners[3] = new Vector3(-halfWidth, -halfHeight, distance);
-        }
-
-        private static Bounds CalculateWorldSpaceBounds(Camera camera, ILight2DCullResult cullResult)
-        {
-            // TODO: This will need to take into account on screen lights as shadows can be cast from offscreen.
-
-            const int k_Corners = 4;
-            NativeArray<Vector3> nearCorners = new NativeArray<Vector3>(k_Corners, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-            NativeArray<Vector3> farCorners = new NativeArray<Vector3>(k_Corners, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-
-            if (camera.orthographic)
-            {
-                CalculateFrustumCornersOrthographic(camera, camera.nearClipPlane, nearCorners);
-                CalculateFrustumCornersOrthographic(camera, camera.farClipPlane, farCorners);
-            }
-            else
-            {
-                CalculateFrustumCornersPerspective(camera, camera.nearClipPlane, nearCorners);
-                CalculateFrustumCornersPerspective(camera, camera.farClipPlane, farCorners);
-            }
-
-            Vector3 minCorner = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
-            Vector3 maxCorner = new Vector3(float.MinValue, float.MinValue, float.MinValue);
-            for (int i = 0; i < k_Corners; i++)
-            {
-                maxCorner = Vector3.Max(maxCorner, camera.transform.TransformPoint(nearCorners[i]));
-                maxCorner = Vector3.Max(maxCorner, camera.transform.TransformPoint(farCorners[i]));
-                minCorner = Vector3.Min(minCorner, camera.transform.TransformPoint(nearCorners[i]));
-                minCorner = Vector3.Min(minCorner, camera.transform.TransformPoint(farCorners[i]));
-            }
-
-            nearCorners.Dispose();
-            farCorners.Dispose();
-
-            // TODO: Iterate through the lights
-            for (int i = 0; i < cullResult.visibleLights.Count; i++)
-            {
-                Vector3 lightPos = cullResult.visibleLights[i].transform.position;
-                maxCorner = Vector3.Max(maxCorner, lightPos);
-                minCorner = Vector3.Min(minCorner, lightPos);
-            }
-
-            Vector3 center = 0.5f * (minCorner + maxCorner);
-            Vector3 size = maxCorner - minCorner;
-
-            return new Bounds(center, size); ;
-        }
-
-        internal static void CallOnBeforeRender(Camera camera, ILight2DCullResult cullResult)
-        {
-            if (ShadowCasterGroup2DManager.shadowCasterGroups != null)
-            {
-                Bounds bounds = CalculateWorldSpaceBounds(camera, cullResult);
-                List<ShadowCasterGroup2D> groups = ShadowCasterGroup2DManager.shadowCasterGroups;
-                for (int groupIndex = 0; groupIndex < groups.Count; groupIndex++)
-                {
-                    ShadowCasterGroup2D group = groups[groupIndex];
-
-                    List<ShadowCaster2D> shadowCasters = group.GetShadowCasters();
-                    if (shadowCasters != null)
-                    {
-                        for (int shadowCasterIndex = 0; shadowCasterIndex < shadowCasters.Count; shadowCasterIndex++)
-                        {
-                            ShadowCaster2D shadowCaster = shadowCasters[shadowCasterIndex];
-                            if (shadowCaster != null && shadowCaster.shadowCastingSource == ShadowCaster2D.ShadowCastingSources.ShapeProvider)
-                            {
-                                ShapeProviderUtility.CallOnBeforeRender(shadowCaster.shadowShape2DProvider, shadowCaster.shadowShape2DComponent, shadowCaster.m_ShadowMesh, bounds, camera);
-                            }
-                        }
-                    }
-                }
+                CoreUtils.Destroy(casterIDs);
+                CoreUtils.Destroy(shadow);
+                casterIDs = shadow = null;
             }
         }
 
-        internal static void PrerenderShadows(UnsafeCommandBuffer cmdBuffer, Renderer2DData rendererData, ref LayerBatch layer, Light2D light, int shadowIndex, float shadowIntensity)
+        // The light SpriteHeightDebug captures, or null. Set by SpriteHeightDebug for each camera render.
+        internal static Light2D s_DebugLight;
+
+        // Sorting layer ID to capture, or int.MinValue for any (the last one rendered wins).
+        internal static int s_DebugLayer = int.MinValue;
+
+        internal static readonly Dictionary<Camera, DebugCapture> s_DebugCaptures = new Dictionary<Camera, DebugCapture>();
+
+        internal static void ReleaseDebugCaptures()
         {
-            RenderShadows(cmdBuffer, rendererData, ref layer, light);
+            foreach (var capture in s_DebugCaptures.Values)
+                capture.Release();
+            s_DebugCaptures.Clear();
         }
 
-        private static void SetShadowProjectionGlobals(UnsafeCommandBuffer cmdBuffer, ShadowCaster2D shadowCaster, Light2D light)
+        private static RenderTexture EnsureCopy(RenderTexture copy, RenderTextureDescriptor descriptor, string name)
         {
-            cmdBuffer.SetGlobalVector(k_ShadowModelScaleID, shadowCaster.m_CachedLossyScale);
-            cmdBuffer.SetGlobalMatrix(k_ShadowModelMatrixID, shadowCaster.m_CachedShadowMatrix);
-            cmdBuffer.SetGlobalMatrix(k_ShadowModelInvMatrixID, shadowCaster.m_CachedInverseShadowMatrix);
-            cmdBuffer.SetGlobalFloat(k_ShadowSoftnessFalloffIntensityID, light.shadowSoftnessFalloffIntensity);
+            if (copy != null && copy.width == descriptor.width && copy.height == descriptor.height && copy.graphicsFormat == descriptor.graphicsFormat)
+                return copy;
 
-            if (!shadowCaster.isTransformable)
-                cmdBuffer.EnableShaderKeyword(k_NotTransformable);
-            else
-                cmdBuffer.DisableShaderKeyword(k_NotTransformable);
-
-            if (shadowCaster.edgeProcessing == ShadowCaster2D.EdgeProcessing.None)
-                cmdBuffer.SetGlobalFloat(k_ShadowContractionDistanceID, shadowCaster.trimEdge);
-            else
-                cmdBuffer.SetGlobalFloat(k_ShadowContractionDistanceID, 0f);
+            CoreUtils.Destroy(copy);
+            copy = new RenderTexture(descriptor) { name = name, filterMode = FilterMode.Point, hideFlags = HideFlags.HideAndDontSave };
+            copy.Create();
+            return copy;
         }
 
-        internal static void SetGlobalShadowProp(IRasterCommandBuffer cmdBuffer)
+        private static void CaptureForDebug(CommandBuffer cmdBuffer, Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor, int layerToRender, Vector4 lightRect, bool areaOnly, RenderTargetIdentifier shadowTexture)
         {
-            cmdBuffer.SetGlobalColor(k_ShadowShadowColorID, k_ShadowColorLookup);
-            cmdBuffer.SetGlobalColor(k_ShadowUnshadowColorID, k_UnshadowColorLookup);
+            var camera = s_Camera;
+            if (camera == null)
+                return;
+
+            if (!s_DebugCaptures.TryGetValue(camera, out var capture))
+                s_DebugCaptures[camera] = capture = new DebugCapture();
+
+            capture.casterIDs = EnsureCopy(capture.casterIDs, s_CasterIDRT.descriptor, "_ShadowDebugCasterIDs");
+            capture.shadow = EnsureCopy(capture.shadow, ShadowTextureDescriptor(rendererData, cameraDescriptor, GraphicsFormat.R8G8B8A8_UNorm), "_ShadowDebugShadowTex");
+            capture.version = s_PrepareVersion;
+            capture.layer = layerToRender;
+            capture.lightRect = lightRect;
+            capture.areaOnly = areaOnly;
+            capture.casters.Clear();
+            capture.casters.AddRange(s_LightCasters);
+
+            cmdBuffer.CopyTexture(s_CasterIDRT, capture.casterIDs);
+            cmdBuffer.Blit(shadowTexture, capture.shadow);
         }
 
-        static bool ShadowCasterIsVisible(ShadowCaster2D shadowCaster)
+        // Texels around the light's square that are still written, and the extra texels the blur reads beyond those.
+        private const float k_AreaOutputMargin = 2;
+        private const float k_AreaClearMargin = k_AreaOutputMargin + 3;
+
+        // Above this share of the screen a full screen clear and blur is cheaper than drawing quads.
+        private const float k_AreaMaxScreenShare = 0.8f;
+
+        public static uint maxTextureCount { get; private set; }
+
+        public static void InitializeBudget(uint maxTextureCount)
         {
-#if UNITY_EDITOR
-            return SceneVisibilityManager.instance == null || !SceneVisibilityManager.instance.IsHidden(shadowCaster.gameObject);
-#else
-            return true;
-#endif
+            if (m_RenderTargetIds == null || m_RenderTargetIds.Length != maxTextureCount)
+            {
+                m_RenderTargetIds = new int[maxTextureCount];
+                ShadowRendering.maxTextureCount = maxTextureCount;
+
+
+
+                for (int i = 0; i < maxTextureCount; i++)
+                    m_RenderTargetIds[i] = Shader.PropertyToID($"ShadowTex_{i}");
+            }
         }
 
         /// <summary>
-        /// Use skinned sprite shadow materials only when this caster uses the SpriteSkin shape provider and
-        /// GPU deformation is active for that sprite (per <see cref="UnityEngine.U2D.Animation.SpriteSkinUtility.IsGpuDeformationActive"/>).
-        /// Materials are created like non-skinned variants; no null check here.
+        /// Culls the shadow casters against the camera. Must run before light batches are calculated.
         /// </summary>
-        static bool ShouldUseSkinnedSpriteShadowMaterials(ShadowCaster2D shadowCaster, Renderer renderer)
+        public static void PrepareShadows(Camera camera)
         {
-#if USING_2DANIMATION
-            if (shadowCaster.shadowShape2DProvider is not ShadowShape2DProvider_SpriteSkin)
-                return false;
-            return renderer is SpriteRenderer spriteRenderer && SpriteSkinUtility.IsGpuDeformationActive(spriteRenderer);
-#else
-            return false;
-#endif
+            s_Camera = camera;
+            s_PrepareVersion++;
+            var cameraRect = camera.OrthographicBounds();
+
+            var shadowCamera = ShadowRealm2D.Instance != null ? ShadowRealm2D.Instance.ShadowCamera : null;
+            if (shadowCamera != null)
+                cameraRect = shadowCamera.OrthographicBounds();
+
+            ShadowCasterGroup2DManager.OptimizeShadows(cameraRect);
         }
 
-        static Renderer GetRendererFromCaster(ShadowCaster2D shadowCaster, Light2D light, int layerToRender)
+#if URP_COMPATIBILITY_MODE
+        /// <summary>
+        /// Renders the shadows of a light into a shadow texture.
+        /// </summary>
+        /// <returns>False if nothing casts a shadow for this light, in which case no texture is bound and the light needs no shadow sampling.</returns>
+        public static bool PrerenderShadows(this IRenderPass2D pass, RenderingData renderingData, CommandBuffer cmdBuffer, ref LayerBatch layer, Light2D light, int shadowIndex, float shadowIntensity)
         {
-            Renderer renderer = null;
+            return PrerenderShadows(pass.rendererData, renderingData.cameraData.cameraTargetDescriptor, cmdBuffer, layer.startLayerID, light, shadowIndex);
+        }
+#endif
 
-            if (shadowCaster.IsLit(light))
+        public static bool PrerenderShadows(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor, CommandBuffer cmdBuffer, int layerToRender, Light2D light, int shadowIndex)
+        {
+            if (!GatherCasters(light, layerToRender, out var lightRect))
+                return false;
+
+            CreateShadowRenderTexture(rendererData, cameraDescriptor, cmdBuffer, m_RenderTargetIds[shadowIndex]);
+            RenderShadows(rendererData, cameraDescriptor, cmdBuffer, layerToRender, light, lightRect, new RenderTargetIdentifier(m_RenderTargetIds[shadowIndex]));
+            return true;
+        }
+
+        /// <summary>
+        /// Renders the shadows of a light into an existing render target (used by Render Graph, which owns the shadow textures).
+        /// </summary>
+        public static bool PrerenderShadows(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor, CommandBuffer cmdBuffer, int layerToRender, Light2D light, RenderTargetIdentifier target)
+        {
+            if (!GatherCasters(light, layerToRender, out var lightRect))
+                return false;
+
+            RenderShadows(rendererData, cameraDescriptor, cmdBuffer, layerToRender, light, lightRect, target);
+            return true;
+        }
+
+        public static void SetGlobalShadowTexture(CommandBuffer cmdBuffer, Light2D light, int shadowIndex)
+        {
+            cmdBuffer.SetGlobalTexture(k_ShadowTexID, new RenderTargetIdentifier(m_RenderTargetIds[shadowIndex]));
+        }
+
+        public static void ReleaseShadowRenderTexture(CommandBuffer cmdBuffer, int shadowIndex)
+        {
+            cmdBuffer.ReleaseTemporaryRT(m_RenderTargetIds[shadowIndex]);
+        }
+
+        /// <summary>
+        /// Releases the working texture shared by all lights. Call once after all lights have been rendered.
+        /// </summary>
+        public static void ReleaseWorkingTexture(CommandBuffer cmdBuffer)
+        {
+            // Anterra fork: the working textures are kept between frames (see EnsureWorkingTextures).
+        }
+
+        // Anterra fork: render textures rather than temporary render targets, because Render Graph ignores a binding
+        // of several temporary render targets in its unsafe passes (the draws then go to the previous target).
+        // Reallocated only when the size changes.
+        private static RenderTexture s_WorkingRT;
+        private static RenderTexture s_CasterIDRT;
+
+        private static void EnsureWorkingTextures(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor)
+        {
+            var descriptor = ShadowTextureDescriptor(rendererData, cameraDescriptor, GraphicsFormat.R8G8B8A8_UNorm);
+            if (s_WorkingRT != null && s_WorkingRT.IsCreated() && s_WorkingRT.width == descriptor.width && s_WorkingRT.height == descriptor.height)
+                return;
+
+            ReleaseWorkingTextures();
+
+            s_WorkingRT = new RenderTexture(descriptor) { name = "_ShadowWorkingTexture", filterMode = FilterMode.Point, hideFlags = HideFlags.HideAndDontSave };
+            s_WorkingRT.Create();
+
+            // 16 bits per channel, so every caster ID (n / 65535) is stored exactly.
+            if (s_CasterIDFormat == GraphicsFormat.None)
+                s_CasterIDFormat = SystemInfo.IsFormatSupported(GraphicsFormat.R16G16_UNorm, GraphicsFormatUsage.Render) &&
+                                   SystemInfo.IsFormatSupported(GraphicsFormat.R16G16_UNorm, GraphicsFormatUsage.Blend)
+                    ? GraphicsFormat.R16G16_UNorm
+                    : GraphicsFormat.R32G32_SFloat;
+
+            descriptor.graphicsFormat = s_CasterIDFormat;
+            s_CasterIDRT = new RenderTexture(descriptor) { name = "_ShadowCasterIDs", filterMode = FilterMode.Point, hideFlags = HideFlags.HideAndDontSave };
+            s_CasterIDRT.Create();
+        }
+
+        private static void ReleaseWorkingTextures()
+        {
+            if (s_WorkingRT != null)
             {
-                if (shadowCaster != null && shadowCaster.IsShadowedLayer(layerToRender))
-                {
-                    shadowCaster.TryGetComponent<Renderer>(out renderer);
-                }
+                s_WorkingRT.Release();
+                CoreUtils.Destroy(s_WorkingRT);
             }
 
-            return renderer;
+            if (s_CasterIDRT != null)
+            {
+                s_CasterIDRT.Release();
+                CoreUtils.Destroy(s_CasterIDRT);
+            }
+
+            s_WorkingRT = null;
+            s_CasterIDRT = null;
         }
 
-        private static void RenderProjectedShadows(UnsafeCommandBuffer cmdBuffer, int layerToRender, Light2D light, List<ShadowCaster2D> shadowCasters, Material projectedShadowsMaterial, int pass, ShadowTestType shadowTestType)
+        private static RenderTextureDescriptor ShadowTextureDescriptor(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor, GraphicsFormat format)
         {
-            // Draw the projected shadows for the shadow caster group. Writing into the group stencil buffer bit
+            var renderTextureScale = Mathf.Clamp(rendererData.lightRenderTextureScale, 0.01f, 1.0f);
+            var width = (int)(cameraDescriptor.width * renderTextureScale);
+            var height = (int)(cameraDescriptor.height * renderTextureScale);
+
+            var descriptor = new RenderTextureDescriptor(width, height);
+            descriptor.useMipMap = false;
+            descriptor.autoGenerateMips = false;
+            descriptor.depthBufferBits = 0;
+            descriptor.graphicsFormat = format;
+            descriptor.msaaSamples = 1;
+            descriptor.dimension = TextureDimension.Tex2D;
+            return descriptor;
+        }
+
+        private static void CreateShadowRenderTexture(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor, CommandBuffer cmdBuffer, int rtId)
+        {
+            cmdBuffer.GetTemporaryRT(rtId, ShadowTextureDescriptor(rendererData, cameraDescriptor, GraphicsFormat.R8G8B8A8_UNorm), FilterMode.Point);
+        }
+
+        private static Material GetShadowMaterial(this Renderer2DData rendererData, Renderer2DData.ShadowMaterialTypes shadowMaterialType)
+        {
+            if (shadowMaterialType == Renderer2DData.ShadowMaterialTypes.Custom)
+                return null;
+
+            if (rendererData.shadowMaterials == null)
+                rendererData.RebuildMaterials();
+
+            // One material per shader. Caster IDs (not stencil values) tell the casters apart.
+            ref var material = ref rendererData.shadowMaterials[(int)shadowMaterialType, 0];
+            if (material == null)
+            {
+                var shader = rendererData.GetShaderType(shadowMaterialType);
+                if (shader == null)
+                    return null;
+
+                material = CoreUtils.CreateEngineMaterial(shader);
+            }
+
+            return material;
+        }
+
+        private static Material GetRemoveSelfShadowMaterial(this Renderer2DData rendererData)
+        {
+            if (rendererData.removeSelfShadowMaterials == null)
+                rendererData.RebuildMaterials();
+
+            ref var material = ref rendererData.removeSelfShadowMaterials[0];
+            if (material == null)
+            {
+                var shader = rendererData.removeSelfShadowShader;
+                if (shader == null)
+                    return null;
+
+                material = CoreUtils.CreateEngineMaterial(shader);
+            }
+
+            return material;
+        }
+
+        /// <summary>
+        /// Collects the shadow casters that can affect the light on a layer.
+        /// </summary>
+        private static bool GatherCasters(Light2D light, int layerToRender, out Vector4 lightRect)
+        {
+            s_LightCasters.Clear();
+
+            var p = light.transform.position;
+            var lightRange = light.pointLightOuterRadius;
+            var lightXMin = p.x - lightRange;
+            var lightYMin = p.y - lightRange;
+            var lightXMax = p.x + lightRange;
+            var lightYMax = p.y + lightRange;
+            lightRect = new Vector4(lightXMin, lightYMin, lightXMax, lightYMax);
+
+            var shadowCasters = ShadowCasterGroup2DManager.ShadowCastersCulled;
+            if (shadowCasters == null)
+                return false;
+
             for (var i = 0; i < shadowCasters.Count; i++)
             {
                 var shadowCaster = shadowCasters[i];
-                if (ShadowTest(shadowTestType, shadowCaster))
+
+                if (!shadowCaster.CastsShadows || !shadowCaster.IsShadowedLayer(layerToRender))
+                    continue;
+
+                switch (shadowCaster.m_FilterMode)
                 {
-                    if (ShadowCasterIsVisible(shadowCaster) && shadowCaster.castsShadows && shadowCaster.IsLit(light))
-                    {
-                        if (shadowCaster != null && projectedShadowsMaterial != null && shadowCaster.IsShadowedLayer(layerToRender))
-                        {
-                            if (shadowCaster.shadowCastingSource != ShadowCaster2D.ShadowCastingSources.None && shadowCaster.mesh != null)
-                            {
-                                SetShadowProjectionGlobals(cmdBuffer, shadowCaster, light);
-                                cmdBuffer.DrawMesh(shadowCaster.mesh, shadowCaster.transform.localToWorldMatrix, projectedShadowsMaterial, 0, pass);
-                            }
-                        }
-                    }
+                    default:
+                    case ShadowCaster2D.ShadowFilterMode.None: break;
+                    case ShadowCaster2D.ShadowFilterMode.BlackList when shadowCaster.m_FilterLights.Contains(light):
+                    case ShadowCaster2D.ShadowFilterMode.WhiteList when !shadowCaster.m_FilterLights.Contains(light):
+                        continue;
                 }
+
+                if (!shadowCaster.Overlaps(lightXMin, lightYMin, lightXMax, lightYMax))
+                    continue;
+
+                s_LightCasters.Add(shadowCaster);
             }
+
+            return s_LightCasters.Count > 0;
         }
 
-        static int GetRendererSubmeshes(Renderer renderer, ShadowCaster2D shadowCaster2D)
+        private static void RenderShadows(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor, CommandBuffer cmdBuffer, int layerToRender, Light2D light, Vector4 lightRect, RenderTargetIdentifier renderTexture)
         {
-            int numberOfSubmeshes;
+            // The working texture accumulates the shadows before they are blurred into the light's shadow texture, and
+            // the caster ID texture their caster IDs (ShadowCasterID.hlsl).
+            var width = cameraDescriptor.width;
+            var height = cameraDescriptor.height;
+            EnsureWorkingTextures(rendererData, cameraDescriptor);
 
-#if USING_SPRITESHAPE
-            if (renderer is SpriteShapeRenderer)
+            var workingTexture = new RenderTargetIdentifier(s_WorkingRT);
+            var casterIDs = new RenderTargetIdentifier(s_CasterIDRT);
+            s_WorkingTargets[0] = workingTexture;
+            s_WorkingTargets[1] = casterIDs;
+
+            // A point light only reads its shadow texture inside its square, so when that square is a small part of
+            // the screen only that area (plus what the blur reads) is cleared and blurred.
+            var postRenderMaterial = rendererData.GetPostRenderShadowMaterial();
+            var textureScale = Mathf.Clamp(rendererData.lightRenderTextureScale, 0.01f, 1.0f); // as in CreateShadowRenderTexture
+            var areaWidth = (int)(width * textureScale);
+            var areaHeight = (int)(height * textureScale);
+            var useArea = TryGetLightArea(light, areaHeight, out var outputMatrix, out var clearMatrix);
+            if (!useArea)
             {
-                SpriteShapeRenderer spriteShapeRenderer = (SpriteShapeRenderer)renderer;
-                numberOfSubmeshes = spriteShapeRenderer.GetSplineMeshCount();
+                // Each target on its own: a clear with both bound doesn't clear the second one in every render path.
+                // Alpha 0 is "every height" (ShadowHeight.hlsl), IDs 0 is "no shadow".
+                cmdBuffer.SetRenderTarget(casterIDs, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
+                cmdBuffer.ClearRenderTarget(false, true, Color.clear);
+                cmdBuffer.SetRenderTarget(workingTexture, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
+                cmdBuffer.ClearRenderTarget(false, true, Color.clear);
+            }
+
+            cmdBuffer.SetRenderTarget(s_WorkingTargets, workingTexture);
+            if (useArea)
+                cmdBuffer.DrawMesh(s_UnitQuad, clearMatrix, postRenderMaterial, 0, k_PassClearArea);
+
+            var p = light.transform.position;
+            cmdBuffer.SetGlobalVector(k_LightPosID, new Vector4(p.x, p.y, -p.z, 0));
+
+            var pass = ++s_LightPassCount;
+            var currentCasterID = -1f;
+
+            // With the pre-pass's owner texture, the casters whose silhouettes write their ID there are removed together.
+            var useOwners = OwnerTextureAvailable();
+            var ownerSilhouettes = false;
+
+            s_Silhouettes.Clear();
+
+            // The shadows blend with Max and the silhouettes are drawn after all of them, so the order doesn't matter.
+            for (var i = 0; i < s_LightCasters.Count; i++)
+            {
+                var shadowCaster = s_LightCasters[i];
+
+                var casterID = CasterID(shadowCaster.GetShadowGroup());
+                var shadowMaterial = rendererData.GetShadowMaterial(shadowCaster.materialType);
+
+                // Static casters are drawn once per light, as their batch, when the first one is reached.
+                if (shadowCaster.isStaticCaster && StaticShadowBatches.TryGetBatch(shadowCaster, out var batch))
+                {
+                    if (batch.lastDrawnPass != pass)
+                    {
+                        batch.lastDrawnPass = pass;
+                        batch.Draw(cmdBuffer, shadowMaterial);
+                    }
+                }
+                else
+                {
+                    if (casterID != currentCasterID)
+                    {
+                        cmdBuffer.SetGlobalFloat(k_ShadowCasterIDID, casterID);
+                        currentCasterID = casterID;
+                    }
+
+                    shadowCaster.CastShadows(cmdBuffer, layerToRender, light, shadowMaterial, 0);
+                }
+
+                if (shadowCaster.useRendererSilhouette)
+                {
+                    if (useOwners && shadowCaster.UsesOwnerSilhouette(s_PrepareVersion))
+                        ownerSilhouettes = true;
+                    else
+                        s_Silhouettes.Add(shadowCaster);
+                }
+            }
+
+            // Each silhouette removes the shadow from its sprite where all of the shadow is its own caster's.
+            if (s_Silhouettes.Count > 0 || ownerSilhouettes)
+            {
+                cmdBuffer.SetRenderTarget(workingTexture);
+                cmdBuffer.SetGlobalTexture(k_ShadowCasterIDsID, casterIDs);
+                ExcludeSilhouettes(rendererData, cmdBuffer, layerToRender, ownerSilhouettes);
+            }
+            // Blur the final render into the light's shadow texture
+            cmdBuffer.SetGlobalVector(k_MainTex_TexelSize, new Vector4(1f / width, 1f / height, width, height));
+            cmdBuffer.SetGlobalFloat(k_BlurStrength, k_BlurStrength_Value);
+            if (useArea)
+            {
+                // Pixels outside the area keep whatever the texture held. The light never reads them.
+                cmdBuffer.SetGlobalTexture(k_ShadowWorkingTexID, workingTexture);
+                cmdBuffer.SetGlobalVector(k_ShadowAreaTexelSizeID, new Vector4(1f / areaWidth, 1f / areaHeight, areaWidth, areaHeight));
+                cmdBuffer.SetRenderTarget(renderTexture, RenderBufferLoadAction.Load, RenderBufferStoreAction.Store);
+                cmdBuffer.DrawMesh(s_UnitQuad, outputMatrix, postRenderMaterial, 0, k_PassBlurArea);
             }
             else
             {
-                numberOfSubmeshes = shadowCaster2D.spriteMaterialCount;
+                cmdBuffer.Blit(workingTexture, renderTexture, postRenderMaterial, k_PassBlurFullScreen);
             }
-#else
-                numberOfSubmeshes = shadowCaster2D.spriteMaterialCount;
-#endif
 
-            return numberOfSubmeshes;
+            if (s_DebugLight == light && (s_DebugLayer == int.MinValue || s_DebugLayer == layerToRender))
+                CaptureForDebug(cmdBuffer, rendererData, cameraDescriptor, layerToRender, lightRect, useArea, renderTexture);
         }
 
-        private static void RenderSpriteShadow(UnsafeCommandBuffer cmdBuffer, int layerToRender, Light2D light, List<ShadowCaster2D> shadowCasters, Material spriteShadowMaterial, Material spriteUnshadowMaterial, Material geometryShadowMaterial, Material geometryUnshadowMaterial, Material spriteShadowMaterialSkinned, Material spriteUnshadowMaterialSkinned, int pass, ShadowTestType shadowTestType)
+        /// <summary>
+        /// Gets the world space quads covering a point light's square (plus the blur margins), clipped to the
+        /// camera. Returns false when the full screen path must be used: not an orthographic camera, not a point
+        /// light, a persistent light (drawn at the origin), or a square that covers most of the screen.
+        /// </summary>
+        private static bool TryGetLightArea(Light2D light, int height, out Matrix4x4 outputMatrix, out Matrix4x4 clearMatrix)
         {
-            //Draw the sprites, either as self shadowing or unshadowing
-            for (var i = 0; i < shadowCasters.Count; i++)
+            outputMatrix = clearMatrix = default;
+
+            var camera = s_Camera;
+            if (camera == null || !camera.orthographic || !light.isPointLight || light.lightIsPersistent || height <= 0)
+                return false;
+
+            var cameraTransform = camera.transform;
+            if (cameraTransform.rotation != Quaternion.identity)
+                return false;
+
+            var halfHeight = camera.orthographicSize;
+            var halfWidth = halfHeight * camera.aspect;
+            var cameraPosition = cameraTransform.position;
+            var worldPerTexel = 2f * halfHeight / height;
+
+            var p = light.transform.position;
+            var radius = light.pointLightOuterRadius;
+
+            // Area the light reads, plus a small margin for rasterization and sampling.
+            var outputMargin = k_AreaOutputMargin * worldPerTexel;
+            var output = Rect.MinMaxRect(
+                Mathf.Max(p.x - radius - outputMargin, cameraPosition.x - halfWidth),
+                Mathf.Max(p.y - radius - outputMargin, cameraPosition.y - halfHeight),
+                Mathf.Min(p.x + radius + outputMargin, cameraPosition.x + halfWidth),
+                Mathf.Min(p.y + radius + outputMargin, cameraPosition.y + halfHeight));
+
+            if (output.width <= 0 || output.height <= 0)
+                return false;
+
+            if (output.width * output.height > k_AreaMaxScreenShare * 4f * halfWidth * halfHeight)
+                return false;
+
+            var clearMargin = (k_AreaClearMargin - k_AreaOutputMargin) * worldPerTexel;
+            var clear = Rect.MinMaxRect(output.xMin - clearMargin, output.yMin - clearMargin, output.xMax + clearMargin, output.yMax + clearMargin);
+
+            if (s_UnitQuad == null)
             {
-                ShadowCaster2D shadowCaster = shadowCasters[i];
-                if (ShadowTest(shadowTestType, shadowCaster))
-                {
-                    if (!shadowCaster.IsLit(light))
-                        continue;
-
-                    Renderer renderer = GetRendererFromCaster(shadowCaster, light, layerToRender);
-
-                    cmdBuffer.SetGlobalFloat(k_ShadowAlphaCutoffID, shadowCaster.alphaCutoff);
-
-                    if (renderer != null)
-                    {
-                        bool useSkinnedMaterials = ShouldUseSkinnedSpriteShadowMaterials(shadowCaster, renderer);
-                        var shadowMat = useSkinnedMaterials ? spriteShadowMaterialSkinned : spriteShadowMaterial;
-                        var unshadowMat = useSkinnedMaterials ? spriteUnshadowMaterialSkinned : spriteUnshadowMaterial;
-
-                        if (ShadowCasterIsVisible(shadowCaster) && shadowCaster.selfShadows)
-                        {
-                            int numberOfSubmeshes = GetRendererSubmeshes(renderer, shadowCaster);
-                            for (int submeshIndex = 0; submeshIndex < numberOfSubmeshes; submeshIndex++)
-                                cmdBuffer.DrawRenderer(renderer, shadowMat, submeshIndex, pass);
-                        }
-                        else
-                        {
-                            int numberOfSubmeshes = GetRendererSubmeshes(renderer, shadowCaster);
-                            for (int submeshIndex = 0; submeshIndex < numberOfSubmeshes; submeshIndex++)
-                            {
-                                cmdBuffer.DrawRenderer(renderer, unshadowMat, submeshIndex, pass);
-
-                            }
-                        }
-                    }
-                    else
-                    {
-                        if (shadowCaster.mesh != null)
-                        {
-                            if (ShadowCasterIsVisible(shadowCaster) && shadowCaster.selfShadows)
-                                cmdBuffer.DrawMesh(shadowCaster.mesh, shadowCaster.transform.localToWorldMatrix, geometryShadowMaterial, 0, pass);
-                            else
-                                cmdBuffer.DrawMesh(shadowCaster.mesh, shadowCaster.transform.localToWorldMatrix, geometryUnshadowMaterial, 0, pass);
-                        }
-                    }
-                }
+                s_UnitQuad = new Mesh { name = "Shadow2D Area Quad", hideFlags = HideFlags.HideAndDontSave };
+                s_UnitQuad.vertices = new[] { new Vector3(0, 0), new Vector3(0, 1), new Vector3(1, 1), new Vector3(1, 0) };
+                s_UnitQuad.uv = new[] { new Vector2(0, 0), new Vector2(0, 1), new Vector2(1, 1), new Vector2(1, 0) };
+                s_UnitQuad.triangles = new[] { 0, 1, 2, 0, 2, 3 };
+                s_UnitQuad.UploadMeshData(true);
             }
+
+            // Halfway between the clip planes, so the quads are never clipped.
+            var z = cameraPosition.z + 0.5f * (camera.nearClipPlane + camera.farClipPlane);
+            outputMatrix = Matrix4x4.TRS(new Vector3(output.xMin, output.yMin, z), Quaternion.identity, new Vector3(output.width, output.height, 1));
+            clearMatrix = Matrix4x4.TRS(new Vector3(clear.xMin, clear.yMin, z), Quaternion.identity, new Vector3(clear.width, clear.height, 1));
+            return true;
         }
 
-        internal static bool ShadowTest(ShadowTestType shadowTestType, ShadowCaster2D shadowCaster)
+        private static bool OwnerTextureAvailable()
         {
-            // This is just being done because using delegates are creating garbage and my tests are failing
-            if(shadowTestType == ShadowTestType.Always)
-                return true;
-            else if(shadowTestType == ShadowTestType.Unshadow)
-                return !shadowCaster.selfShadows;
-
-            return false;
+            var camera = s_Camera;
+            return camera != null &&
+                   (s_OwnerTextureBound || SpriteDataPrepass.s_OwnerCamera == camera) &&
+                   SpriteDataPrepassPass.SupportsDeferredLighting(camera); // the camera quad needs an orthographic camera without rotation
         }
 
-
-        private static void RenderShadows(UnsafeCommandBuffer cmdBuffer, Renderer2DData rendererData, ref LayerBatch layer, Light2D light)
+        private static void ExcludeSilhouettes(Renderer2DData rendererData, CommandBuffer cmdBuffer, int layerToRender, bool drawOwners)
         {
-            using (new ProfilingScope(cmdBuffer, ProfilerMarkers.s_ProfilingSamplerShadows))
+            if (s_Silhouettes.Count == 0 && !drawOwners)
+                return;
+
+            var removeSelfShadowMaterial = rendererData.GetRemoveSelfShadowMaterial();
+            if (drawOwners && removeSelfShadowMaterial != null)
             {
-                var shadowRadius = light.boundingSphere.radius + (light.transform.position - light.boundingSphere.position).magnitude;
-
-                cmdBuffer.SetGlobalVector(k_LightPosID, light.transform.position);
-                cmdBuffer.SetGlobalFloat(k_ShadowRadiusID, shadowRadius);
-                cmdBuffer.SetGlobalFloat(k_SoftShadowAngle, Mathf.Deg2Rad * light.shadowSoftness * k_MaxShadowSoftnessAngle);
-
-                var projectedShadowMaterial = rendererData.GetProjectedShadowMaterial();
-                var projectedUnshadowMaterial = rendererData.GetProjectedUnshadowMaterial();
-                var spriteShadowMaterial = rendererData.GetSpriteShadowMaterial();
-                var spriteUnshadowMaterial = rendererData.GetSpriteUnshadowMaterial();
-#if USING_2DANIMATION
-                var spriteShadowMaterialSkinned = rendererData.GetSpriteShadowMaterialSkinned();
-                var spriteUnshadowMaterialSkinned = rendererData.GetSpriteUnshadowMaterialSkinned();
-#else
-                Material spriteShadowMaterialSkinned = null;
-                Material spriteUnshadowMaterialSkinned = null;
-#endif
-                var geometryShadowMaterial = rendererData.GetGeometryShadowMaterial();
-                var geometryUnshadowMaterial = rendererData.GetGeometryUnshadowMaterial();
-
-
-                for (var group = 0; group < layer.shadowCasters.Count; group++)
-                {
-                    var shadowCasters = layer.shadowCasters[group].GetShadowCasters();
-
-                    // Render self shadowing or non self shadowing
-                    RenderSpriteShadow(cmdBuffer, layer.startLayerID, light, shadowCasters, spriteShadowMaterial, spriteUnshadowMaterial, geometryShadowMaterial, geometryUnshadowMaterial, spriteShadowMaterialSkinned, spriteUnshadowMaterialSkinned, 0, ShadowTestType.Always);
-                    // Draw the projected shadows for the shadow caster group. Only writes the composite stencil bit
-                    RenderProjectedShadows(cmdBuffer, layer.startLayerID, light, shadowCasters, projectedShadowMaterial, 0, ShadowTestType.Always);
-                    // Draw the projected shadows for the shadow caster group. Only writes the composite stencil bit
-                    RenderProjectedShadows(cmdBuffer, layer.startLayerID, light, shadowCasters, projectedShadowMaterial, 1, ShadowTestType.Unshadow);
-                    //Render self shadowing or non self shadowing
-                    RenderSpriteShadow(cmdBuffer, layer.startLayerID, light, shadowCasters, spriteShadowMaterial, spriteUnshadowMaterial, geometryShadowMaterial, geometryUnshadowMaterial, spriteShadowMaterialSkinned, spriteUnshadowMaterialSkinned, 1, ShadowTestType.Unshadow);
-
-#if ENABLE_PROFILER && PROFILER_INSTALLED
-                    if (Renderer2D.canProfilerCapture)
-                    {
-                        for (var i = 0; i < shadowCasters.Count; i++)
-                        {
-                            var shadowCaster = shadowCasters[i];
-                            if (!shadowCaster.IsLit(light))
-                                continue;                            
-                            ProfilerMarkers.s_U2DShadowCasterCounterValue.Value++;
-                            ProfilerMarkers.s_ShadowRenderFrameData.Capture(shadowCaster.gameObject.GetEntityId());
-                            ProfilerMarkers.s_ShadowMeshFrameData.Capture(shadowCaster.gameObject, shadowCaster.mesh);
-                        }
-                    }
-#endif
-                }
+                var quad = SpriteDataPrepass.GetCameraQuad(s_Camera, out var quadMatrix);
+                cmdBuffer.DrawMesh(quad, quadMatrix, removeSelfShadowMaterial, 0, k_PassRemoveSelfOwners);
             }
+
+            var currentCasterID = -1f;
+            for (var i = 0; i < s_Silhouettes.Count; i++)
+            {
+                var casterID = CasterID(s_Silhouettes[i].GetShadowGroup());
+                if (casterID != currentCasterID)
+                {
+                    cmdBuffer.SetGlobalFloat(k_ShadowCasterIDID, casterID);
+                    currentCasterID = casterID;
+                }
+
+                s_Silhouettes[i].ExcludeSilhouettes(cmdBuffer, layerToRender, removeSelfShadowMaterial, 0);
+            }
+
+            s_Silhouettes.Clear();
         }
     }
 }

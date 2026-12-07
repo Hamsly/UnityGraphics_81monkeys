@@ -12,6 +12,8 @@ namespace UnityEditor.Rendering.Universal
             public static readonly GUIContent lightRenderTexturesHeader = EditorGUIUtility.TrTextContent("Light Render Textures");
             public static readonly GUIContent lightBlendStylesHeader = EditorGUIUtility.TrTextContent("Light Blend Styles", "A Light Blend Style is a collection of properties that describe a particular way of applying lighting.");
             public static readonly GUIContent postProcessHeader = EditorGUIUtility.TrTextContent("Post-processing");
+            public static readonly GUIContent shadowsHeader = EditorGUIUtility.TrTextContent("Shadows");
+            public static readonly GUIContent shadowsRebuildMatsButton = EditorGUIUtility.TrTextContent("Rebuild Materials", "Discards the cached shadow materials so they are recreated from the current shaders.");
 
             public static readonly GUIContent filteringSectionLabel = EditorGUIUtility.TrTextContent("Filtering", "Settings that controls and define which layers the renderer draws.");
             public static readonly GUIContent layerMask = EditorGUIUtility.TrTextContent("Layer Mask", "Controls which transparent layers this renderer draws.");
@@ -70,6 +72,7 @@ namespace UnityEditor.Rendering.Universal
         SavedBool m_LightBlendStylesFoldout;
         SavedBool m_CameraSortingLayerTextureFoldout;
         SavedBool m_PostProcessingFoldout;
+        SavedBool m_ShadowFoldout;
 
         Analytics.Renderer2DAnalytics m_Analytics = Analytics.Renderer2DAnalytics.instance;
         Renderer2DData m_Renderer2DData;
@@ -133,6 +136,7 @@ namespace UnityEditor.Rendering.Universal
             m_LightBlendStylesFoldout = new SavedBool($"{target.GetType()}.LightBlendStylesFoldout", true);
             m_CameraSortingLayerTextureFoldout = new SavedBool($"{target.GetType()}.CameraSortingLayerTextureFoldout", true);
             m_PostProcessingFoldout = new SavedBool($"{target.GetType()}.PostProcessingFoldout", true);
+            m_ShadowFoldout = new SavedBool($"{target.GetType()}.ShadowFoldout", true);
         }
 
         private void OnDestroy()
@@ -150,12 +154,24 @@ namespace UnityEditor.Rendering.Universal
             DrawLightBlendStyles();
             DrawCameraSortingLayerTexture();
             DrawPostProcessing();
+            DrawShadows();
 
             m_WasModified |= serializedObject.hasModifiedProperties;
             serializedObject.ApplyModifiedProperties();
 
             EditorGUILayout.Space();
             base.OnInspectorGUI(); // Draw the base UI, contains ScriptableRenderFeatures list
+        }
+
+        private void DrawShadows()
+        {
+            CoreEditorUtils.DrawSplitter();
+            m_ShadowFoldout.value = CoreEditorUtils.DrawHeaderFoldout(Styles.shadowsHeader, m_ShadowFoldout.value);
+            if (!m_ShadowFoldout.value)
+                return;
+
+            if (GUILayout.Button(Styles.shadowsRebuildMatsButton))
+                m_Renderer2DData.RebuildMaterials();
         }
 
         public void DrawCameraSortingLayerTexture()

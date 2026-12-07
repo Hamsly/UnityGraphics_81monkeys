@@ -9,6 +9,8 @@ PackedVaryings vert(Attributes input)
     input.positionOS = UnityFlipSprite(input.positionOS, unity_SpriteProps.xy);
     output = BuildVaryings(input);
     output.color *= unity_SpriteColor;
+    // Anterra fork: sprite normals face the camera regardless of the sprite transform.
+    output.normalWS = -GetViewForwardDir();
     PackedVaryings packedOutput = PackVaryings(output);
     return packedOutput;
 }

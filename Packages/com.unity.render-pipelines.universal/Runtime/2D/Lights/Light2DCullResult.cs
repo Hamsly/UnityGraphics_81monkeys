@@ -25,7 +25,6 @@ namespace UnityEngine.Rendering.Universal
     internal interface ILight2DCullResult
     {
         List<Light2D> visibleLights { get; }
-        HashSet<ShadowCasterGroup2D> visibleShadows { get; }
         LightStats GetLightStatsByLayer(int layerID, ref LayerBatch layer);
         bool IsSceneLit();
 
@@ -39,8 +38,6 @@ namespace UnityEngine.Rendering.Universal
     {
         private List<Light2D> m_VisibleLights = new List<Light2D>();
         public List<Light2D> visibleLights => m_VisibleLights;
-        private HashSet<ShadowCasterGroup2D> m_VisibleShadows = new HashSet<ShadowCasterGroup2D>();
-        public HashSet<ShadowCasterGroup2D> visibleShadows => m_VisibleShadows;
         bool m_IsSceneLit;
 
 #if UNITY_EDITOR
@@ -64,7 +61,6 @@ namespace UnityEngine.Rendering.Universal
         {
             layer.lights.Clear();
             layer.shadowIndices.Clear();
-            layer.shadowCasters.Clear();
             var returnStats = new LightStats();
 
             foreach (var light in visibleLights)
@@ -83,29 +79,10 @@ namespace UnityEngine.Rendering.Universal
                 if (light.lightType != Light2D.LightType.Global)
                     returnStats.blendStylesWithLights |= (uint)(1 << light.blendStyleIndex);
 
-                // Check if layer has shadows
-                bool isShadowed = false;
-                if (RendererLighting.CanCastShadows(light, layerID))
-                {
-                    foreach (var group in visibleShadows)
-                    {
-                        var shadowCasters = group.GetShadowCasters();
-                        if (shadowCasters != null)
-                        {
-                            foreach (var shadowCaster in shadowCasters)
-                            {
-                                if (shadowCaster.IsLit(light) && shadowCaster.IsShadowedLayer(layerID))
-                                {
-                                    isShadowed = true;
-                                    returnStats.totalShadows++;
-
-                                    if (!layer.shadowCasters.Contains(group))
-                                        layer.shadowCasters.Add(group);
-                                }
-                            }
-                        }
-                    }
-                }
+                // Check if layer has shadows. Per-light overlap is resolved when the shadow texture is rendered.
+                var isShadowed = RendererLighting.CanCastShadows(light, layerID) && ShadowCasterGroup2DManager.HasShadowCastersForLayer(layerID);
+                if (isShadowed)
+                    returnStats.totalShadows++;
 
                 if (isShadowed)
                 {
@@ -140,11 +117,12 @@ namespace UnityEngine.Rendering.Universal
                         continue;
 
 #if UNITY_EDITOR
-                    if (!UnityEditor.SceneManagement.StageUtility.IsGameObjectRenderedByCamera(light.gameObject, camera))
+                    if (!UnityEditor.SceneManagement.StageUtility.IsGameObjectRenderedByCamera(light.gameObject, camera) && !light.lightIsPersistent)
                         continue;
 #endif
 
-                    if (light.lightType == Light2D.LightType.Global)
+                    // Anterra fork: persistent lights (sun, moon) sit far away on Z, so they are never plane culled.
+                    if (light.lightType == Light2D.LightType.Global || light.lightIsPersistent)
                     {
                         m_VisibleLights.Add(light);
                         continue;
@@ -171,36 +149,8 @@ namespace UnityEngine.Rendering.Universal
                     m_VisibleLights.Add(light);
                 }
             }
-
             // must be sorted here because light order could change
             m_VisibleLights.Sort((l1, l2) => l1.lightOrder - l2.lightOrder);
-
-            m_VisibleShadows.Clear();
-            if (ShadowCasterGroup2DManager.shadowCasterGroups != null)
-            {
-                foreach (var group in ShadowCasterGroup2DManager.shadowCasterGroups)
-                {
-                    var shadowCasters = group.GetShadowCasters();
-                    if (shadowCasters != null)
-                    {
-                        foreach (var shadowCaster in shadowCasters)
-                        {
-                            // Cull against visible lights in the scene
-                            foreach (var light in m_VisibleLights)
-                            {
-                                if (shadowCaster.IsLit(light) && !m_VisibleShadows.Contains(group))
-                                {
-                                    m_VisibleShadows.Add(group);
-                                    break;
-                                }
-                            }
-
-                            if (m_VisibleShadows.Contains(group))
-                                break;
-                        }
-                    }
-                }
-            }
 
             Profiler.EndSample();
         }

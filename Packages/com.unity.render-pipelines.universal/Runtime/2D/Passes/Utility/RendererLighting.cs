@@ -187,7 +187,7 @@ namespace UnityEngine.Rendering.Universal
 
             var transform = light.transform;
 
-            var scaledLightMat = Matrix4x4.TRS(transform.position, transform.rotation, outerRadiusScale);
+            var scaledLightMat = Matrix4x4.TRS(light.Position, transform.rotation, outerRadiusScale);
             retMatrix = Matrix4x4.Inverse(scaledLightMat);
         }
 
@@ -199,11 +199,15 @@ namespace UnityEngine.Rendering.Universal
 
             float volumeIntensity = light.volumetricEnabled ? light.volumeIntensity : 1.0f;
 
+            // Anterra fork: where the light really is, also for persistent lights (drawn at the origin, see
+            // Light2D.Position). Read by normal map lighting and by deferred sprite lighting's height effects.
+            var lightPosition = light.transform.position;
+
             if (batchingSupported)
             {
                 // Batched Params.
                 PerLight2D perLight = lightBatch.GetLight(slot);
-                perLight.Position = new float4(light.transform.position, light.normalMapDistance);
+                perLight.Position = new float4(lightPosition, light.normalMapDistance);
                 perLight.FalloffIntensity = light.falloffIntensity;
                 perLight.FalloffDistance = light.shapeLightFalloffSize;
                 perLight.Color = new float4(color.r, color.g, color.b, color.a);
@@ -216,7 +220,7 @@ namespace UnityEngine.Rendering.Universal
             }
             else
             {
-                cmd.SetGlobalVector(k_L2DPosition, new float4(light.transform.position, light.normalMapDistance));
+                cmd.SetGlobalVector(k_L2DPosition, new float4(lightPosition, light.normalMapDistance));
                 cmd.SetGlobalFloat(k_L2DFalloffIntensity, light.falloffIntensity);
                 cmd.SetGlobalFloat(k_L2DFalloffDistance, light.shapeLightFalloffSize);
                 cmd.SetGlobalColor(k_L2DColor, color);
@@ -226,8 +230,6 @@ namespace UnityEngine.Rendering.Universal
                 cmd.SetGlobalFloat(k_L2DShadowIntensity, hasShadows ? (isVolumetric ? (1 - light.shadowVolumeIntensity) : (1 - light.shadowIntensity)) : 1);
             }
 
-            if (hasShadows)
-                ShadowRendering.SetGlobalShadowProp(cmd);
         }
 
         internal static void SetPerPointLightShaderGlobals(IRasterCommandBuffer cmd, Light2D light, int slot, bool batchingSupported)

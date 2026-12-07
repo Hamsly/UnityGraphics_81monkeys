@@ -17,15 +17,24 @@ namespace UnityEngine.Rendering.Universal
 
         private void OnDrawGizmos()
         {
-            if (lightType != LightType.Provider)
-            {
-                Gizmos.color = Color.blue;
-                Gizmos.DrawIcon(transform.position, s_IconsPath + s_LightIconFileNames[(int)lightType], true);
-            }
-            else
+            if (lightType == LightType.Provider)
             {
                 light2DProvider.OnDrawGizmos(transform);
+                return;
             }
+
+            // The fork treats -Z as the light height above the plane.
+            var p = transform.position;
+            p.z = -p.z;
+
+            Vector3 iconPos = p + new Vector3(0, p.z, 0);
+
+            Gizmos.color = m_Color;
+
+            Vector3 cubeSize = new Vector3(0.1f, Mathf.Abs(p.z), 0);
+            Gizmos.DrawWireCube(Vector3.Lerp(p, iconPos, 0.5f), cubeSize);
+
+            Gizmos.DrawIcon(iconPos, s_IconsPath + s_LightIconFileNames[(int)lightType], true, Gizmos.color);
         }
 
         internal List<Vector2> GetFalloffShape()

@@ -1,29 +1,20 @@
-using UnityEngine.Scripting.APIUpdating;
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
 
 
 namespace UnityEngine.Rendering.Universal
 {
-    /// <summary>
-    /// Class for 2D composite shadow casters.
-    /// </summary>
-    [CoreRPHelpURL("2DShadows", "com.unity.render-pipelines.universal")]
-    [Icon("UnityEngine/UI/Shadow Icon")]
-    [AddComponentMenu("Rendering/2D/Composite Shadow Caster 2D")]
-    [MovedFrom(false, "UnityEngine.Experimental.Rendering.Universal", "com.unity.render-pipelines.universal")]
-    [ExecuteInEditMode]
+    // Anterra fork: the members share the composite's shadow group, and so its shadow caster ID
+    // (ShadowCasterID.hlsl). Static members are batched by StaticShadowBatches like any other static caster.
+    [AddComponentMenu("Rendering/2D/Composite Shadow Caster 2D (Experimental)")]
     public class CompositeShadowCaster2D : ShadowCasterGroup2D
     {
-        /// <summary>
-        /// This function is called when the object becomes enabled and active.
-        /// </summary>
         protected void OnEnable()
         {
             ShadowCasterGroup2DManager.AddGroup(this);
         }
 
-        /// <summary>
-        /// This function is called when the behaviour becomes disabled.
-        /// </summary>
         protected void OnDisable()
         {
             ShadowCasterGroup2DManager.RemoveGroup(this);

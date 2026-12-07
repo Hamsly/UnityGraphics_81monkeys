@@ -12,15 +12,16 @@ namespace UnityEngine.Rendering.Universal
 
         private static void ExecuteShadowPass(UnsafeCommandBuffer cmd, PassData passData, Light2D light, int batchIndex)
         {
-            cmd.SetRenderTarget(passData.shadowTextures[batchIndex], passData.shadowDepth);
+            // The custom shadow renderer is written against plain CommandBuffers.
+            var nativeCmd = CommandBufferHelpers.GetNativeCommandBuffer(cmd);
+            RenderTargetIdentifier target = (RTHandle)passData.shadowTextures[batchIndex];
 
-            // Reusing the depth/stencil so we have to clear it
-            cmd.ClearRenderTarget(RTClearFlags.All, Color.clear, 1, 0);
-
-            var projectedShadowMaterial = passData.rendererData.GetProjectedShadowMaterial();
-            var projectedUnshadowMaterial = passData.rendererData.GetProjectedUnshadowMaterial();
-
-            ShadowRendering.PrerenderShadows(cmd, passData.rendererData, ref passData.layerBatch, light, 0, light.shadowIntensity);
+            if (!ShadowRendering.PrerenderShadows(passData.rendererData, passData.cameraDescriptor, nativeCmd, passData.layerBatch.startLayerID, light, target))
+            {
+                // Nothing casts a shadow for this light. The texture is still sampled so it must be cleared to "no shadow".
+                nativeCmd.SetRenderTarget(target);
+                nativeCmd.ClearRenderTarget(false, true, Color.black);
+            }
         }
 
         internal class PassData
@@ -30,6 +31,8 @@ namespace UnityEngine.Rendering.Universal
             internal TextureHandle[] shadowTextures;
             internal TextureHandle shadowDepth;
             internal bool isVolumetric;
+            internal RenderTextureDescriptor cameraDescriptor;
+            internal bool ownerTexture;
         }
 
         public void Render(RenderGraph graph, ContextContainer frameData, int batchIndex, bool isVolumetric = false)
@@ -50,6 +53,7 @@ namespace UnityEngine.Rendering.Universal
             using (var builder = graph.AddUnsafePass<PassData>(passName, out var passData, LayerDebug.GetProfilingSampler(passName, profilingSampler)))
             {
                 passData.isVolumetric = isVolumetric;
+                passData.cameraDescriptor = frameData.Get<UniversalCameraData>().cameraTargetDescriptor;
                 passData.layerBatch = layerBatch;
                 passData.rendererData = rendererData;
                 passData.shadowTextures = universal2DResourceData.shadowTextures[batchIndex];
@@ -60,10 +64,23 @@ namespace UnityEngine.Rendering.Universal
 
                 builder.UseTexture(passData.shadowDepth, AccessFlags.Write);
 
+                // Anterra fork: the sprite data pre-pass's silhouette owners (global _SpriteDataOwnerTexture), see ShadowRendering.
+                passData.ownerTexture = false;
+                if (frameData.Contains<SpriteDataFrameData>())
+                {
+                    var owners = frameData.Get<SpriteDataFrameData>().owners;
+                    if (owners.IsValid())
+                    {
+                        builder.UseTexture(owners);
+                        passData.ownerTexture = true;
+                    }
+                }
+
                 builder.AllowGlobalStateModification(true);
 
                 builder.SetRenderFunc(static (PassData data, UnsafeGraphContext context) =>
                 {
+                    ShadowRendering.s_OwnerTextureBound = data.ownerTexture;
                     for (int i = 0; i < data.layerBatch.shadowIndices.Count; ++i)
                     {
                         var cmd = context.cmd;
@@ -76,6 +93,9 @@ namespace UnityEngine.Rendering.Universal
                         // Shadow Pass
                         ExecuteShadowPass(cmd, data, light, i);
                     }
+
+                    ShadowRendering.ReleaseWorkingTexture(CommandBufferHelpers.GetNativeCommandBuffer(context.cmd));
+                    ShadowRendering.s_OwnerTextureBound = false;
                 });
             }
         }

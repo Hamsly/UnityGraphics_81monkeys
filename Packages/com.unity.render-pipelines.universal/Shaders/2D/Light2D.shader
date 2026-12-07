@@ -32,6 +32,7 @@ Shader "Hidden/Light2D"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/LightingUtility.hlsl"
             #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/CommonLighting.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/SpriteData.hlsl"
 
             struct Attributes
             {
@@ -50,6 +51,7 @@ Shader "Hidden/Light2D"
                 SHADOW_COORDS(TEXCOORD2)
                 NORMALS_LIGHTING_COORDS(TEXCOORD3, TEXCOORD4)
                 LIGHT_OFFSET(TEXCOORD5)
+                float3  positionWS  : TEXCOORD6;  // Anterra fork: deferred point lights
             };
 
             TEXTURE2D(_CookieTex);          // This can either be a sprite texture uv or a falloff texture
@@ -118,12 +120,29 @@ Shader "Hidden/Light2D"
             Varyings vert_point(Attributes a, PerLight2D light)
             {
                 Varyings output = (Varyings)0;
-                output.positionCS = TransformObjectToHClip(a.positionOS);
                 output.uv = a.uv;
 
                 float4 worldSpacePos;
                 worldSpacePos.xyz = TransformObjectToWorld(a.positionOS);
                 worldSpacePos.w = 1;
+
+#if !USE_VOLUMETRIC
+                // Anterra fork: with deferred sprite lighting the light covers every pixel whose lighting point is in
+                // its range, so its square is drawn axis aligned and stretched upwards by the tallest sprite height.
+                // The mesh is a fan around the center with its corners at (+-1, +-1).
+                if (_SpriteDataLighting > 0.5)
+                {
+                    const float3 center = TransformObjectToWorld(float3(0, 0, 0));
+                    const float radius = length(float3(UNITY_MATRIX_M._m00, UNITY_MATRIX_M._m10, UNITY_MATRIX_M._m20));
+                    const float2 corner = sign(a.positionOS.xy);
+                    worldSpacePos.xyz = float3(center.xy + corner * radius, center.z);
+                    if (corner.y > 0)
+                        worldSpacePos.y += _SpriteDataMaxHeight;
+                }
+#endif
+
+                output.positionCS = TransformWorldToHClip(worldSpacePos.xyz);
+                output.positionWS = worldSpacePos.xyz;
 
                 float4 lightSpacePos = mul(_L2D_INVMATRIX, worldSpacePos);
                 float halfTexelOffset = 0.5 * _LightLookup_TexelSize.x;
@@ -208,6 +227,50 @@ Shader "Hidden/Light2D"
 
             FragmentOutput frag_point(Varyings i, PerLight2D light)
             {
+                // Height of this pixel above the point it is lit at (see ShadowHeight.hlsl).
+                float spriteHeight = 0;
+                // Anterra fork: surface shading factor (SpriteDataSurfaceShading).
+                half surfaceShading = 1;
+
+#if !USE_VOLUMETRIC
+                // Anterra fork: deferred sprite lighting evaluates the light, and its shadow, at the point this pixel
+                // takes its lighting from.
+                if (_SpriteDataLighting > 0.5)
+                {
+                    const SpriteDataSample spriteData = SampleSpriteData(SpriteDataScreenUV(i.positionWS));
+                    const float4 lightingPointWS = float4(i.positionWS.xy + spriteData.deltaWS, i.positionWS.z, 1);
+
+                    float4 lightSpacePos = mul(_L2D_INVMATRIX, lightingPointWS);
+
+                    // _L2D_POSITION is where the light really is. Persistent lights (sun, moon) are drawn at the
+                    // origin with a huge radius instead, so their own lookup is left alone.
+                    const float3 lightPositionWS = float3(_L2D_POSITION.xy, -_L2D_POSITION.z);
+                    const bool drawnAtPosition = length(mul(_L2D_INVMATRIX, float4(_L2D_POSITION.xyz, 1)).xyz) < 1e-3;
+
+                    // Fade with the distance in 3D, relative to the ground at the same spot so the ground keeps its
+                    // look: d'^2 = d^2 + (h - L)^2 - L^2. Pixels at the light's height get closer, higher ones further.
+                    // The lookup is radial, so the light space position is scaled by d' / d (units of the radius).
+                    if (_SpriteDataLightHeight > 0.5 && drawnAtPosition)
+                    {
+                        const float invRadius = length(_L2D_INVMATRIX[0].xyz);
+                        const float lz = max(0, lightPositionWS.z) * invRadius;
+                        const float dz = (spriteData.height - max(0, lightPositionWS.z)) * invRadius;
+                        const float d = length(lightSpacePos.xy);
+                        const float d3 = sqrt(max(0, d * d + dz * dz - lz * lz));
+                        lightSpacePos.xy = d > 1e-5 ? lightSpacePos.xy * (d3 / d) : float2(d3, 0);
+                    }
+
+                    i.lookupUV = 0.5 * (lightSpacePos.xy + 1) + 0.5 * _LightLookup_TexelSize.x;
+
+                    const float4 lightingPointCS = TransformWorldToHClip(lightingPointWS.xyz);
+                    i.shadowUV = ComputeNormalizedDeviceCoordinates(lightingPointCS.xyz / lightingPointCS.w);
+                    spriteHeight = spriteData.height;
+
+                    if (_SpriteDataSurfaceShading > 0)
+                        surfaceShading = SpriteDataSurfaceShading(i.positionWS, lightPositionWS);
+                }
+#endif
+
                 half4 lookupValue = SAMPLE_TEXTURE2D(_LightLookup, sampler_LightLookup, i.lookupUV);  // r = distance, g = angle, b = x direction, a = y direction
 
                 // Inner Radius
@@ -222,6 +285,12 @@ Shader "Hidden/Light2D"
                 mappedUV.x = attenuation;
                 mappedUV.y = _L2D_FALLOFF_INTENSITY;
                 attenuation = SAMPLE_TEXTURE2D(_FalloffLookup, sampler_FalloffLookup, mappedUV).r;
+
+                // Anterra fork: surface shading (1 unless deferred lighting enables it).
+                attenuation *= surfaceShading;
+#if !USE_ADDITIVE_BLENDING && !USE_VOLUMETRIC
+                attenuation = saturate(attenuation);
+#endif
 
                 half4 lightColor = _L2D_COLOR;
 #if USE_POINT_LIGHT_COOKIES
@@ -240,7 +309,7 @@ Shader "Hidden/Light2D"
 #endif
 
 #if USE_SHADOW_MAP
-                APPLY_SHADOWS(i, lightColor, _L2D_SHADOW_INTENSITY);
+                APPLY_SHADOWS_AT_HEIGHT(i.shadowUV, spriteHeight, lightColor, _L2D_SHADOW_INTENSITY);
 #endif
 
 #if USE_VOLUMETRIC

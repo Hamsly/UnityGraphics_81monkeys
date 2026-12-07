@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Accessibility;
 using UnityEngine.Rendering.Universal;
@@ -54,17 +55,6 @@ namespace UnityEditor.Rendering.Universal
             {
                 return renderer2DData?.lightCullResult;
             }
-        }
-
-        private static List<ShadowCaster2D> GetAllShadowCasters(HashSet<ShadowCasterGroup2D> shadowGroups)
-        {
-            var result = new List<ShadowCaster2D>();
-            foreach (var group in shadowGroups)
-            {
-                foreach (var caster in group.GetShadowCasters())
-                    result.Add(caster);
-            }
-            return result;
         }
 
         private static List<UnityEngine.Object> GetExcept(List<UnityEngine.Object> source, List<UnityEngine.Object> exclude)
@@ -149,7 +139,7 @@ namespace UnityEditor.Rendering.Universal
                 }
 
                 // Get the shadows
-                var visibleShadows = GetAllShadowCasters(lightCullResult.visibleShadows);
+                var visibleShadows = ShadowCasterGroup2DManager.ShadowCastersCulled;
                 foreach (var shadowCaster in visibleShadows)
                 {
                     if (shadowCaster.IsShadowedLayer(batch.startLayerID))
@@ -540,7 +530,7 @@ namespace UnityEditor.Rendering.Universal
 
             if (lightCullResult.IsGameView())
             {
-                var visibleShadows = GetAllShadowCasters(lightCullResult.visibleShadows);
+                var visibleShadows = ShadowCasterGroup2DManager.ShadowCastersCulled.ToList();
 
                 isDirty |= totalLightCount != lightCullResult.visibleLights.Count;
                 isDirty |= totalShadowCount != visibleShadows.Count;
@@ -568,7 +558,7 @@ namespace UnityEditor.Rendering.Universal
 
             if (lightCullResult != null)
             {
-                var visibleShadows = GetAllShadowCasters(lightCullResult.visibleShadows);
+                var visibleShadows = ShadowCasterGroup2DManager.ShadowCastersCulled;
 
                 totalLightCount = lightCullResult.visibleLights.Count;
                 totalShadowCount = visibleShadows.Count;
