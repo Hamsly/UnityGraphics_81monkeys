@@ -12,6 +12,9 @@ namespace UnityEngine.Rendering.Universal
 
         [SerializeField] private Camera shadowCamera;
 
+        [Min(0)]
+        [SerializeField] private float cameraCullMargin = 5f;
+
         public int IterationsPerFrame = 100;
         [Min(1)]public int UnitSize = 16;
 
@@ -39,6 +42,12 @@ namespace UnityEngine.Rendering.Universal
         {
             get => shadowCamera;
             set => shadowCamera = value;
+        }
+
+        public float CameraCullMargin
+        {
+            get => cameraCullMargin;
+            set => cameraCullMargin = Mathf.Max(0f, value);
         }
 
         private void OnEnable()

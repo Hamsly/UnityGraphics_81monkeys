@@ -164,9 +164,18 @@ namespace UnityEngine.Rendering.Universal
             s_PrepareVersion++;
             var cameraRect = camera.OrthographicBounds();
 
-            var shadowCamera = ShadowRealm2D.Instance != null ? ShadowRealm2D.Instance.ShadowCamera : null;
+            var realm = ShadowRealm2D.Instance;
+            var shadowCamera = realm != null ? realm.ShadowCamera : null;
             if (shadowCamera != null)
                 cameraRect = shadowCamera.OrthographicBounds();
+
+            // Casters just outside the view can still cast shadows into it.
+            if (realm != null && realm.CameraCullMargin > 0f)
+            {
+                var margin = realm.CameraCullMargin;
+                cameraRect = new Rect(cameraRect.x - margin, cameraRect.y - margin,
+                    cameraRect.width + 2f * margin, cameraRect.height + 2f * margin);
+            }
 
             ShadowCasterGroup2DManager.OptimizeShadows(cameraRect);
         }
