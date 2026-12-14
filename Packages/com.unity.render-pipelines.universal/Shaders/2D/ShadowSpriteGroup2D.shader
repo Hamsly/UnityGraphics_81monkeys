@@ -31,13 +31,16 @@ Shader "Hidden/ShadowSpriteGroup2D"
         float casterID : TEXCOORD2;
     };
 
-    sampler2D _MainTex;
+    SAMPLER(sampler_MainTex);
+    TEXTURE2D(_MainTex);
     float4 _MainTex_ST;
 
-    uniform float3 _LightPos;
-    uniform sampler2D _ShadowTexture;
-    uniform float4 _ShadowInfo;
+    SAMPLER(sampler_point_clamp);
+    TEXTURE2D(_ShadowTexture);
     float4 _ShadowTexture_ST;
+
+    uniform float3 _LightPos;
+    uniform float4 _ShadowInfo;
     uniform float3 _ShadowCenter;
 
     Varyings newShadowVertex(float alpha, float3 vertexPos,float2 uv)
@@ -150,11 +153,11 @@ Shader "Hidden/ShadowSpriteGroup2D"
     {
         if (isnan(i.color.r) || i.color.r < 1.0) discard;
 
-        float4 main = tex2D(_MainTex, i.uv);
+        float4 main = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, i.uv);
         float4 col = i.color;
 
         float2 shadowUV = saturate(i.uv_tex.xy / max(i.uv_tex.z, 1e-5));
-        const float aa = tex2D(_ShadowTexture, shadowUV).a;
+        const float aa = SAMPLE_TEXTURE2D(_ShadowTexture, sampler_point_clamp, shadowUV).a;
         if (isnan(aa) || aa < 0.1) discard;
 
         col.r = aa;
