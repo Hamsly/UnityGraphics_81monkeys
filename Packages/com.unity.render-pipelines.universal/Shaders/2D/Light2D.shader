@@ -49,7 +49,7 @@ Shader "Hidden/Light2D"
                 SHADOW_COORDS(TEXCOORD2)
                 NORMALS_LIGHTING_COORDS(TEXCOORD3, TEXCOORD4)
                 LIGHT_OFFSET(TEXCOORD5)
-                float3  positionWS  : TEXCOORD6;  // Anterra fork: deferred point lights
+                float3  positionWS2  : TEXCOORD6;  // Anterra fork: deferred point lights
             };
 
             TEXTURE2D(_CookieTex);          // This can either be a sprite texture uv or a falloff texture
@@ -124,7 +124,7 @@ Shader "Hidden/Light2D"
 #endif
 
                 output.positionCS = TransformWorldToHClip(worldSpacePos.xyz);
-                output.positionWS = worldSpacePos.xyz;
+                output.positionWS2 = worldSpacePos.xyz;
 
                 float4 lightSpacePos = mul(_L2D_INVMATRIX, worldSpacePos);
                 float halfTexelOffset = 0.5 * _LightLookup_TexelSize.x;
@@ -175,11 +175,11 @@ Shader "Hidden/Light2D"
 #if USE_ADDITIVE_BLENDING
                     lightColor *= cookie * cookie.a;
 #else
-                    lightColor *= cookie;          
+                    lightColor *= cookie;
 #endif
                 }
                 else
-                {  
+                {
 #if USE_ADDITIVE_BLENDING
                     lightColor *= SAMPLE_TEXTURE2D(_FalloffLookup, sampler_FalloffLookup, i.uv).r;
 #elif USE_VOLUMETRIC
@@ -212,8 +212,8 @@ Shader "Hidden/Light2D"
                 // takes its lighting from.
                 if (_SpriteDataLighting > 0.5)
                 {
-                    const SpriteDataSample spriteData = SampleSpriteData(SpriteDataScreenUV(i.positionWS));
-                    const float4 lightingPointWS = float4(i.positionWS.xy + spriteData.deltaWS, i.positionWS.z, 1);
+                    const SpriteDataSample spriteData = SampleSpriteData(SpriteDataScreenUV(i.positionWS2));
+                    const float4 lightingPointWS = float4(i.positionWS2.xy + spriteData.deltaWS, i.positionWS2.z, 1);
 
                     float4 lightSpacePos = mul(_L2D_INVMATRIX, lightingPointWS);
 
@@ -242,7 +242,7 @@ Shader "Hidden/Light2D"
                     spriteHeight = spriteData.height;
 
                     if (_SpriteDataSurfaceShading > 0)
-                        surfaceShading = SpriteDataSurfaceShading(i.positionWS, lightPositionWS);
+                        surfaceShading = SpriteDataSurfaceShading(i.positionWS2, lightPositionWS);
                 }
 #endif
 
