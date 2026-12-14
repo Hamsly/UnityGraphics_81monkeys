@@ -93,7 +93,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
         return (v - a) / (b - a);
     }
 
-    [maxvertexcount(6)]
+    [maxvertexcount(4)]
     void geom(point GeomData input[1], inout TriangleStream<Varyings> triStream)
     {
         const float4 info = input[0].info;
@@ -115,10 +115,10 @@ Shader "Hidden/ShadowSpriteGroup2D"
 
         const float2 intersect = lineIntersection(v0.vertex.xy,v2.vertex.xy,v1.vertex.xy,v3.vertex.xy);
 
-        const float d0 = distance(v0.vertex.xy,intersect);
-        const float d1 = distance(v1.vertex.xy,intersect);
-        const float d2 = distance(v2.vertex.xy,intersect);
-        const float d3 = distance(v3.vertex.xy,intersect);
+        const float d0 = max(distance(v0.vertex.xy,intersect), 0.0001);
+        const float d1 = max(distance(v1.vertex.xy,intersect), 0.0001);
+        const float d2 = max(distance(v2.vertex.xy,intersect), 0.0001);
+        const float d3 = max(distance(v3.vertex.xy,intersect), 0.0001);
 
         const float3 uvq0 = float3(1,info.w,1) * ((d0 + d2) / d2);
         const float3 uvq1 = float3(1,lightZDiff,1) * ((d1 + d3) / d3);
@@ -136,15 +136,11 @@ Shader "Hidden/ShadowSpriteGroup2D"
         v2.caster = caster;
         v3.caster = caster;
 
-        /// Triangle 0-1-3
+        /// Triangle Strip 0-1-3-2
         triStream.Append(v0);
         triStream.Append(v1);
         triStream.Append(v3);
-
-        /// Triangle 1-2-3
-        triStream.Append(v1);
         triStream.Append(v2);
-        triStream.Append(v3);
     }
 
     float4 frag (Varyings i, out float4 casterID : SV_Target1) : SV_Target0
