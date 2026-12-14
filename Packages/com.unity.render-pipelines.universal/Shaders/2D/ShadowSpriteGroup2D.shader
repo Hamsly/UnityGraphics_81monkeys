@@ -80,11 +80,14 @@ Shader "Hidden/ShadowSpriteGroup2D"
         const float b1 = s1.x - e1.x;
         const float c1 = a1 * s1.x + b1 * s1.y;
 
-        const float a2 = e2.y- s2.y;
+        const float a2 = e2.y - s2.y;
         const float b2 = s2.x - e2.x;
         const float c2 = a2 * s2.x + b2 * s2.y;
 
         const float delta = a1 * b2 - a2 * b1;
+        if (abs(delta) < 1e-6)
+            return (s1 + e1 + s2 + e2) * 0.25;
+
         return float2((b2 * c1 - b1 * c2) / delta, (a1 * c2 - a2 * c1) / delta);
     }
 
@@ -113,7 +116,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
         Varyings v3 = newShadowVertex(aa,(input[0].vertex.xyz - offset),input[0].uv);
 
 
-        const float2 intersect = lineIntersection(v0.vertex.xy,v2.vertex.xy,v1.vertex.xy,v3.vertex.xy);
+        const float2 intersect = lineIntersection(v0.positionWS.xy,v2.positionWS.xy,v1.positionWS.xy,v3.positionWS.xy);
 
         const float d0 = max(distance(v0.vertex.xy,intersect), 0.0001);
         const float d1 = max(distance(v1.vertex.xy,intersect), 0.0001);
@@ -211,8 +214,8 @@ Shader "Hidden/ShadowSpriteGroup2D"
             struct Attributes
             {
                 float3 vertex : POSITION;
-                float4 info : TEXCOORD1;
-                float casterID : TEXCOORD2;
+                float4 info : TEXCOORD0;
+                float casterID : TEXCOORD1;
             };
 
             GeomData vert (Attributes v)
