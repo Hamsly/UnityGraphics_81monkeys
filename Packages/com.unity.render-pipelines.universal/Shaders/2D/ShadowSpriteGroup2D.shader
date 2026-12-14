@@ -116,7 +116,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
         Varyings v3 = newShadowVertex(aa,(input[0].vertex.xyz - offset),input[0].uv);
 
 
-        const float2 intersect = lineIntersection(v0.positionWS.xy,v2.positionWS.xy,v1.positionWS.xy,v3.positionWS.xy);
+        const float2 intersect = lineIntersection(v0.vertex.xy,v2.vertex.xy,v1.vertex.xy,v3.vertex.xy);
 
         const float d0 = max(distance(v0.vertex.xy,intersect), 0.0001);
         const float d1 = max(distance(v1.vertex.xy,intersect), 0.0001);
@@ -148,12 +148,15 @@ Shader "Hidden/ShadowSpriteGroup2D"
 
     float4 frag (Varyings i, out float4 casterID : SV_Target1) : SV_Target0
     {
-        clip(i.color.r - 1);
+        if (isnan(i.color.r) || i.color.r < 1.0) discard;
 
         float4 main = tex2D(_MainTex, i.uv);
         float4 col = i.color;
-        const float aa = tex2D(_ShadowTexture,i.uv_tex.xy / i.uv_tex.z).a;
-        clip(aa - 0.1);
+
+        float2 shadowUV = saturate(i.uv_tex.xy / max(i.uv_tex.z, 1e-5));
+        const float aa = tex2D(_ShadowTexture, shadowUV).a;
+        if (isnan(aa) || aa < 0.1) discard;
+
         col.r = aa;
         col.g = main.a * col.g * aa;
 
@@ -161,6 +164,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
         col.a = EncodeShadowHeight(ShadowRayHeight(distance(i.positionWS.xy, _LightPos.xy), distance(i.caster.xy, _LightPos.xy), i.caster.z, _LightPos.z));
 
         casterID = EncodeShadowCasterID(i.caster.w);
+
         return col;
     }
     ENDHLSL
@@ -214,8 +218,8 @@ Shader "Hidden/ShadowSpriteGroup2D"
             struct Attributes
             {
                 float3 vertex : POSITION;
-                float4 info : TEXCOORD0;
-                float casterID : TEXCOORD1;
+                float4 info : TEXCOORD1;
+                float casterID : TEXCOORD2;
             };
 
             GeomData vert (Attributes v)
