@@ -20,6 +20,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
         float3 positionWS : TEXCOORD2;
         // Anterra fork: xy = the caster's shadow center, z = its top, w = its shadow caster ID.
         nointerpolation float4 caster : TEXCOORD3;
+        nointerpolation float4 uvRect : TEXCOORD4;
     };
 
     // One point per caster: its shadow center, _ShadowInfo (x = width, y = height, z = direction, w = base point) and ID.
@@ -29,6 +30,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
         float2 uv : TEXCOORD0;
         float4 info : TEXCOORD1;
         float casterID : TEXCOORD2;
+        float4 uvRect : TEXCOORD3;
     };
 
     SAMPLER(sampler_MainTex);
@@ -42,6 +44,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
     uniform float3 _LightPos;
     uniform float4 _ShadowInfo;
     uniform float3 _ShadowCenter;
+    uniform float4 _ShadowUVRect;
 
     Varyings newShadowVertex(float alpha, float3 vertexPos,float2 uv)
     {
@@ -71,6 +74,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
 
         v.uv = TRANSFORM_TEX(uv, _MainTex);
         v.uv_tex = float3(0,0,0);
+        v.uvRect = float4(0, 0, 1, 1);
         // RGB - R is shadow value (to support soft shadows), G is Self Shadow Mask, B is No Shadow Mask
         v.color = alpha;
         v.color.g = 0.5;
@@ -129,10 +133,19 @@ Shader "Hidden/ShadowSpriteGroup2D"
         const float d2 = max(distance(v2.vertex.xy,intersect), 0.0001);
         const float d3 = max(distance(v3.vertex.xy,intersect), 0.0001);
 
-        const float3 uvq0 = float3(1,info.w,1) * ((d0 + d2) / d2);
-        const float3 uvq1 = float3(1,lightZDiff,1) * ((d1 + d3) / d3);
-        const float3 uvq2 = float3(0,lightZDiff,1) * ((d2 + d0) / d0);
-        const float3 uvq3 = float3(0,info.w,1) * ((d3 + d1) / d1);
+        const float4 uvRect = input[0].uvRect;
+
+        // Remap horizontal [0, 1] -> [r.x, r.z]
+        // and vertical [info.w, lightZDiff] -> [r.y, r.w]
+        float uLeft  = uvRect.x;
+        float uRight = uvRect.z;
+        float vBase  = lerp(uvRect.y, uvRect.w, info.w);
+        float vTop   = lerp(uvRect.y, uvRect.w, lightZDiff);
+
+        const float3 uvq0 = float3(uRight, vBase, 1) * ((d0 + d2) / d2);
+        const float3 uvq1 = float3(uRight, vTop,  1) * ((d1 + d3) / d3);
+        const float3 uvq2 = float3(uLeft,  vTop,  1) * ((d2 + d0) / d0);
+        const float3 uvq3 = float3(uLeft,  vBase, 1) * ((d3 + d1) / d1);
 
         v0.uv_tex = uvq0;
         v1.uv_tex = uvq1;
@@ -144,6 +157,11 @@ Shader "Hidden/ShadowSpriteGroup2D"
         v1.caster = caster;
         v2.caster = caster;
         v3.caster = caster;
+
+        v0.uvRect = uvRect;
+        v1.uvRect = uvRect;
+        v2.uvRect = uvRect;
+        v3.uvRect = uvRect;
 
         /// Triangle Strip 0-1-3-2
         triStream.Append(v0);
@@ -159,6 +177,8 @@ Shader "Hidden/ShadowSpriteGroup2D"
         float4 main = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, i.uv);
         float4 col = i.color;
 
+        //float2 shadowUV = i.uv_tex.xy / max(i.uv_tex.z, 1e-5);
+        //shadowUV = clamp(shadowUV, i.uvRect.xy, i.uvRect.zw);
         float2 shadowUV = saturate(i.uv_tex.xy / max(i.uv_tex.z, 1e-5));
         const float aa = SAMPLE_TEXTURE2D(_ShadowTexture, sampler_point_clamp, shadowUV).a;
         if (isnan(aa) || aa < 0.1) discard;
@@ -220,6 +240,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
                 float3 vertex : POSITION;
                 float4 info : TEXCOORD1;
                 float casterID : TEXCOORD2;
+                float4 uvRect : TEXCOORD3;
             };
 
             GeomData vert (Attributes v)
@@ -229,6 +250,7 @@ Shader "Hidden/ShadowSpriteGroup2D"
                 o.uv = 0;
                 o.info = v.info;
                 o.casterID = v.casterID;
+                o.uvRect = v.uvRect;
                 return o;
             }
             ENDHLSL

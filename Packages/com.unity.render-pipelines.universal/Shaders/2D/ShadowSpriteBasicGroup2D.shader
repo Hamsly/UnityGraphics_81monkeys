@@ -43,22 +43,21 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
             };
 
 
-            sampler2D _MainTex;
+            TEXTURE2D(_MainTex);
+            SAMPLER(sampler_MainTex);
             float4 _MainTex_ST;
 
-
-            //uniform sampler2D _ShadowImage;
-            uniform float3 _LightPos;
-            uniform float3 _ShadowCenter;
-            uniform sampler2D _ShadowTexture;
+            TEXTURE2D(_ShadowTexture);
+            SAMPLER(sampler_point_clamp);
             float4 _ShadowTexture_ST;
 
+            uniform float3 _LightPos;
+            uniform float3 _ShadowCenter;
+            uniform float4 _ShadowUVRect; // x = uMin, y = vMin, z = uMax, w = vMax
 
             Varyings vert (Attributes v)
             {
-
                 float3 vertexWS = TransformObjectToWorld(v.vertex);  // This should be in world space
-
                 vertexWS.z = _ShadowCenter.z + v.vertex.z;
 
                 float3 lightDir;
@@ -67,7 +66,9 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
 
                 const float shadowHeightTest = clamp(ceil(_LightPos.z - _ShadowCenter.z), 0, 1);
 
-                const float _BaseOffset = ProjectionDistance(vertexWS, _LightPos) * vertexWS.z;
+                // Prevent tall flat casters from reaching _LightPos.z
+                float clampedZ = min(vertexWS.z, _LightPos.z - 0.04);
+                const float _BaseOffset = min(ProjectionDistance(float3(vertexWS.xy, clampedZ), _LightPos) * clampedZ, 100.0);
 
                 // Start of code to see if this point should be extruded
                 const float3 lightDirection = normalize(lightDir);
@@ -85,7 +86,9 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
                 o.color.b = 0;
                 // A flat sprite shades what stands below it up to its own height.
                 o.color.a = EncodeShadowHeight(max(0, vertexWS.z));
-                o.uv_tex = TRANSFORM_TEX(v.uv_tex,_ShadowTexture);
+
+                float2 atlasUV = lerp(_ShadowUVRect.xy, _ShadowUVRect.zw, v.uv_tex);
+                o.uv_tex = TRANSFORM_TEX(atlasUV, _ShadowTexture);
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
 
                 return o;
@@ -94,9 +97,12 @@ Shader "Hidden/ShadowSpriteBasicGroup2D"
             float4 frag (Varyings i, out float4 casterID : SV_Target1) : SV_Target0
             {
                 clip(i.color.r - 1);
-                float4 main = tex2D(_MainTex, i.uv);
+                float4 main = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, i.uv);
                 float4 col = i.color;
-                const float aa = tex2D(_ShadowTexture,i.uv_tex.xy).a;
+
+                float2 shadowUV = clamp(i.uv_tex.xy, _ShadowUVRect.xy, _ShadowUVRect.zw);
+                const float aa = SAMPLE_TEXTURE2D(_ShadowTexture, sampler_point_clamp, shadowUV).a;
+
                 clip(aa - 0.1);
                 col.g = main.a * col.g * aa;
                 col.r = aa;

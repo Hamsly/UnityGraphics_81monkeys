@@ -42,7 +42,8 @@ namespace UnityEditor.Rendering.Universal
             public static GUIContent shadowMode = EditorGUIUtility.TrTextContent("Use Renderer Silhouette",
                 "When this and Self Shadows are enabled, the Renderer's silhouette is considered part of the shadow. When this is enabled and Self Shadows disabled, the Renderer's silhouette is excluded from the shadow.");
 
-            public static GUIContent shadowTexture = EditorGUIUtility.TrTextContent("Shadow Texture","The reference texture the cast.");
+            public static GUIContent shadowSprite = EditorGUIUtility.TrTextContent("Shadow Sprite","The reference sprite to cast.");
+            public static GUIContent shadowTexture = EditorGUIUtility.TrTextContent("Shadow Texture","The reference texture to cast.");
             public static GUIContent size = EditorGUIUtility.TrTextContent("Size","The simulated size of the caster");
 
             public static GUIContent silhouettedRenderer = EditorGUIUtility.TrTextContent("Silhouetted Renderers", "The Renderers to use for the Silhouette");
@@ -79,6 +80,7 @@ namespace UnityEditor.Rendering.Universal
         SerializedProperty m_UseTransformZ;
         SerializedProperty m_ZPosition;
         SerializedProperty m_Texture;
+        SerializedProperty m_Sprite;
         SerializedProperty m_SpriteCasterType;
         SerializedProperty m_ReorientPerLight;
         SerializedProperty m_basePoint;
@@ -100,6 +102,7 @@ namespace UnityEditor.Rendering.Universal
             m_UseTransformZ = serializedObject.FindProperty("m_UseTransformZ");
             m_ZPosition = serializedObject.FindProperty("m_ZPosition");
             m_Texture = serializedObject.FindProperty("m_Texture");
+            m_Sprite = serializedObject.FindProperty("m_Sprite");
             m_SpriteCasterType = serializedObject.FindProperty("m_SpriteCasterType");
             m_ReorientPerLight = serializedObject.FindProperty("m_ReorientPerLight");
             m_basePoint = serializedObject.FindProperty("m_basePoint");
@@ -137,6 +140,7 @@ namespace UnityEditor.Rendering.Universal
             ShadowSpriteCaster2D shadowSpriteCaster = serializedObject.targetObject as ShadowSpriteCaster2D;
             serializedObject.Update();
 
+            EditorGUILayout.PropertyField(m_Sprite, Styles.shadowSprite);
             EditorGUILayout.PropertyField(m_Texture, Styles.shadowTexture);
             EditorGUILayout.PropertyField(m_basePoint, Styles.basePoint);
             EditorGUILayout.PropertyField(m_SpriteCasterType, Styles.spriteCasterType);

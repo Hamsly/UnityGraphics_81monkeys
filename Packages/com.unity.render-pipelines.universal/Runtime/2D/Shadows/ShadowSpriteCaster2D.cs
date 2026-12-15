@@ -32,7 +32,7 @@ namespace UnityEngine.Rendering.Universal
 
         internal static readonly int k_ShadowTexture = Shader.PropertyToID("_ShadowTexture");
         internal static readonly int k_ShadowBasePos = Shader.PropertyToID("_ShadowBasePos");
-		internal static readonly int k_ShadowUVRectID = Shader.PropertyToID("_ShadowUVRectID");
+		internal static readonly int k_ShadowUVRect = Shader.PropertyToID("_ShadowUVRect");
         internal static readonly int k_ShadowInfo = Shader.PropertyToID("_ShadowInfo");
 
         private VertexAttributeDescriptor[] vertexLayout;
@@ -235,7 +235,7 @@ namespace UnityEngine.Rendering.Universal
             if (!CastsShadows || material == null || !IsShadowedLayer(layerToRender)) return;
             cmdBuffer.SetGlobalVector(k_ShadowCenterID, shadowPosition);
             cmdBuffer.SetGlobalTexture(k_ShadowTexture, ActiveTexture);
-			cmdBuffer.SetGlobalVector(k_ShadowUVRectID, GetAtlasUVRect());
+			cmdBuffer.SetGlobalVector(k_ShadowUVRect, GetAtlasUVRect());
 
 
             Vector2 lightPos = (Vector2)light.transform.position - new Vector2(shadowPosition.x, shadowPosition.y);
