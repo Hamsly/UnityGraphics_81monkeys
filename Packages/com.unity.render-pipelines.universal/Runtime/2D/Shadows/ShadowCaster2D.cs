@@ -248,6 +248,8 @@ namespace UnityEngine.Rendering.Universal
             get { return m_CastsShadows; }
         }
 
+        internal virtual bool isOverheadShadow => false;
+
         public virtual bool HasSilhouettedRenderer => (m_SilhouettedRenderers?.Length ?? 0) > 0;
 
         public Renderer[] SilhouettedRenderer => m_SilhouettedRenderers;

@@ -41,6 +41,8 @@ namespace UnityEngine.Rendering.Universal
         private static readonly List<ShadowCaster2D> s_LightCasters = new List<ShadowCaster2D>(128);
         private static readonly List<ShadowCaster2D> s_Silhouettes = new List<ShadowCaster2D>(128);
 
+        private static readonly List<ShadowCaster2D> s_OverheadCasters = new List<ShadowCaster2D>(8);
+
         // Anterra fork: the camera being rendered, for the light area clear and blur.
         private static Camera s_Camera;
         private static int s_LightPassCount;
@@ -51,6 +53,9 @@ namespace UnityEngine.Rendering.Universal
         private const int k_PassBlurFullScreen = 0;
         private const int k_PassBlurArea = 1;
         private const int k_PassClearArea = 2;
+        private const int k_PassResolveOverhead = 3;
+
+        private static readonly int k_ShadowResolveSourceID = Shader.PropertyToID("_ShadowResolveSource");
 
         // Shadow2DRemoveSelf pass that removes the shadows of every caster at once from _SpriteDataOwnerTexture.
         private const int k_PassRemoveSelfOwners = 1;
@@ -228,6 +233,23 @@ namespace UnityEngine.Rendering.Universal
         private static RenderTexture s_WorkingRT;
         private static RenderTexture s_CasterIDRT;
 
+        private static RenderTexture s_ResolveRT;
+
+        private static void EnsureResolveTexture()
+        {
+            if (s_ResolveRT != null && s_ResolveRT.IsCreated() && s_ResolveRT.width == s_WorkingRT.width && s_ResolveRT.height == s_WorkingRT.height)
+                return;
+
+            if (s_ResolveRT != null)
+            {
+                s_ResolveRT.Release();
+                CoreUtils.Destroy(s_ResolveRT);
+            }
+
+            s_ResolveRT = new RenderTexture(s_WorkingRT.descriptor) { name = "_ShadowResolveSource", filterMode = FilterMode.Point, hideFlags = HideFlags.HideAndDontSave };
+            s_ResolveRT.Create();
+        }
+
         private static void EnsureWorkingTextures(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor)
         {
             var descriptor = ShadowTextureDescriptor(rendererData, cameraDescriptor, GraphicsFormat.R8G8B8A8_UNorm);
@@ -265,8 +287,15 @@ namespace UnityEngine.Rendering.Universal
                 CoreUtils.Destroy(s_CasterIDRT);
             }
 
+            if (s_ResolveRT != null)
+            {
+                s_ResolveRT.Release();
+                CoreUtils.Destroy(s_ResolveRT);
+            }
+
             s_WorkingRT = null;
             s_CasterIDRT = null;
+            s_ResolveRT = null;
         }
 
         private static RenderTextureDescriptor ShadowTextureDescriptor(Renderer2DData rendererData, RenderTextureDescriptor cameraDescriptor, GraphicsFormat format)
@@ -421,11 +450,19 @@ namespace UnityEngine.Rendering.Universal
             var ownerSilhouettes = false;
 
             s_Silhouettes.Clear();
+            s_OverheadCasters.Clear();
 
             // The shadows blend with Max and the silhouettes are drawn after all of them, so the order doesn't matter.
             for (var i = 0; i < s_LightCasters.Count; i++)
             {
                 var shadowCaster = s_LightCasters[i];
+
+                // Collect overhead shadows for later.
+                if (shadowCaster.isOverheadShadow)
+                {
+                    s_OverheadCasters.Add(shadowCaster);
+                    continue; // don't need to do all the other shit, just move on.
+                }
 
                 var casterID = CasterID(shadowCaster.GetShadowGroup());
                 var shadowMaterial = rendererData.GetShadowMaterial(shadowCaster.materialType);
@@ -460,12 +497,18 @@ namespace UnityEngine.Rendering.Universal
             }
 
             // Each silhouette removes the shadow from its sprite where all of the shadow is its own caster's.
-            if (s_Silhouettes.Count > 0 || ownerSilhouettes)
+            var silhouettesDrawn = s_Silhouettes.Count > 0 || ownerSilhouettes;
+            if (silhouettesDrawn)
             {
                 cmdBuffer.SetRenderTarget(workingTexture);
                 cmdBuffer.SetGlobalTexture(k_ShadowCasterIDsID, casterIDs);
                 ExcludeSilhouettes(rendererData, cmdBuffer, layerToRender, ownerSilhouettes);
             }
+
+            // Enqueue overhead shadow draw calls if we have any.
+            if (s_OverheadCasters.Count > 0)
+                DrawOverheadShadows(cmdBuffer, layerToRender, light, postRenderMaterial, silhouettesDrawn, clearMatrix, workingTexture);
+
             // Blur the final render into the light's shadow texture
             cmdBuffer.SetGlobalVector(k_MainTex_TexelSize, new Vector4(1f / width, 1f / height, width, height));
             cmdBuffer.SetGlobalFloat(k_BlurStrength, k_BlurStrength_Value);
@@ -484,6 +527,39 @@ namespace UnityEngine.Rendering.Universal
 
             if (s_DebugLight == light && (s_DebugLayer == int.MinValue || s_DebugLayer == layerToRender))
                 CaptureForDebug(cmdBuffer, rendererData, cameraDescriptor, layerToRender, lightRect, useArea, renderTexture);
+        }
+
+        private static void DrawOverheadShadows(CommandBuffer cmdBuffer, int layerToRender, Light2D light, Material postRenderMaterial,
+            bool silhouettesDrawn, Matrix4x4 clearMatrix, RenderTargetIdentifier workingTexture)
+        {
+            if (silhouettesDrawn)
+            {
+                // Remove silhouetts
+                EnsureResolveTexture();
+                cmdBuffer.CopyTexture(s_WorkingRT, s_ResolveRT);
+                cmdBuffer.SetGlobalTexture(k_ShadowResolveSourceID, s_ResolveRT);
+
+                cmdBuffer.SetRenderTarget(workingTexture);
+                cmdBuffer.DrawProcedural(Matrix4x4.identity, postRenderMaterial, k_PassResolveOverhead, MeshTopology.Triangles, 3);
+            }
+
+            cmdBuffer.SetRenderTarget(s_WorkingTargets, BuiltinRenderTextureType.None);
+
+            var currentCasterID = -1f;
+            for (var i = 0; i < s_OverheadCasters.Count; i++)
+            {
+                var shadowCaster = s_OverheadCasters[i];
+                var casterID = CasterID(shadowCaster.GetShadowGroup());
+                if (casterID != currentCasterID)
+                {
+                    cmdBuffer.SetGlobalFloat(k_ShadowCasterIDID, casterID);
+                    currentCasterID = casterID;
+                }
+
+                shadowCaster.CastShadows(cmdBuffer, layerToRender, light, null, 0);
+            }
+
+            s_OverheadCasters.Clear();
         }
 
         /// <summary>

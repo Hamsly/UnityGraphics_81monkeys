@@ -14,6 +14,10 @@ namespace UnityEngine.Rendering.Universal
         public ShadowPipelineRendererReference[] m_SilhouettedRendererRefs;
         public override bool HasSilhouettedRenderer => (m_SilhouettedRendererRefs?.Length ?? 0) > 0;
 
+        public bool m_IsOverheadShadow = false;
+
+        internal override bool isOverheadShadow => m_IsOverheadShadow;
+
         // The silhouettes use their own materials and passes, so they are always drawn.
         protected override bool supportsOwnerSilhouette => false;
 

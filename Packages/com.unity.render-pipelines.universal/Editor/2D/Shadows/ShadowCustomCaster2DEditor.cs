@@ -44,6 +44,8 @@ namespace UnityEditor.Rendering.Universal
 
             public static GUIContent sortingLayerPrefixLabel = EditorGUIUtility.TrTextContent("Target Sorting Layers", "Apply shadows to the specified sorting layers.");
 
+            public static GUIContent isOverheadShadow = EditorGUIUtility.TrTextContent("Overhead Shadow", "Drawn after the silhouettes, so casters underneath still remove their own shadows and keep this one. For clouds and canopies.");
+
             public static GUIContent isPersistent = EditorGUIUtility.TrTextContent("Shadow Is Persistent", "Shadow will always draw, not optimized");
 
             public static GUIContent filterType = EditorGUIUtility.TrTextContent("Filter Type", "Determines how the shadow will discriminate light sources");
@@ -59,6 +61,7 @@ namespace UnityEditor.Rendering.Universal
         SerializedProperty m_UseTransformZ;
         SerializedProperty m_ZPosition;
         SerializedProperty m_ShadowIsPersistent;
+        SerializedProperty m_IsOverheadShadow;
         SerializedProperty m_FilterType;
         SerializedProperty m_FilterLights;
 
@@ -75,6 +78,7 @@ namespace UnityEditor.Rendering.Universal
             m_UseTransformZ = serializedObject.FindProperty("m_UseTransformZ");
             m_ZPosition = serializedObject.FindProperty("m_ZPosition");
             m_ShadowIsPersistent = serializedObject.FindProperty("m_ShadowIsPersistent");
+            m_IsOverheadShadow = serializedObject.FindProperty("m_IsOverheadShadow");
 
             m_SortingLayerDropDown = new SortingLayerDropDown();
             m_SortingLayerDropDown.OnEnable(serializedObject, "m_ApplyToSortingLayers");
@@ -122,6 +126,8 @@ namespace UnityEditor.Rendering.Universal
             }
 
             m_SortingLayerDropDown.OnTargetSortingLayers(serializedObject, targets, Styles.sortingLayerPrefixLabel, null);
+
+            EditorGUILayout.PropertyField(m_IsOverheadShadow, Styles.isOverheadShadow);
 
             EditorGUILayout.Space(10);
 

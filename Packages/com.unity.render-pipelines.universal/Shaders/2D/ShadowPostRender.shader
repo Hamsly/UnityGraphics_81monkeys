@@ -108,6 +108,10 @@ Shader "Hidden/Universal Render Pipeline/ShadowPostRender"
 
             return sum;
         }
+
+        // Copy of the working texture for the overhead resolve (passes 3 and 4).
+        TEXTURE2D(_ShadowResolveSource);
+
         ENDHLSL
 
         // Pass 0: full screen blur, drawn with Blit.
@@ -160,6 +164,36 @@ Shader "Hidden/Universal Render Pipeline/ShadowPostRender"
             {
                 casterIDs = 0;
                 return 0;
+            }
+            ENDHLSL
+        }
+
+
+        // Pass 3: Overhead shadows
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            HLSLPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+
+            Varyings vert(uint vertexID : SV_VertexID)
+            {
+                Varyings OUT;
+                OUT.positionHCS = GetFullScreenTriangleVertexPosition(vertexID);
+                OUT.uv = 0;
+                return OUT;
+            }
+
+            half4 frag(Varyings IN) : SV_Target
+            {
+                const half4 s = LOAD_TEXTURE2D(_ShadowResolveSource, uint2(IN.positionHCS.xy));
+                const half g = saturate(s.g - 0.5 * s.b);
+                return g > 0 ? half4(s.r, g, 0, s.a) : 0;
             }
             ENDHLSL
         }
