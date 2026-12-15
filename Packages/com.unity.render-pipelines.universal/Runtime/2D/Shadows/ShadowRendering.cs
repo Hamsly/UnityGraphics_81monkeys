@@ -394,19 +394,21 @@ namespace UnityEngine.Rendering.Universal
             var areaWidth = (int)(width * textureScale);
             var areaHeight = (int)(height * textureScale);
             var useArea = TryGetLightArea(light, areaHeight, out var outputMatrix, out var clearMatrix);
-            if (!useArea)
-            {
-                // Each target on its own: a clear with both bound doesn't clear the second one in every render path.
-                // Alpha 0 is "every height" (ShadowHeight.hlsl), IDs 0 is "no shadow".
-                cmdBuffer.SetRenderTarget(casterIDs, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
-                cmdBuffer.ClearRenderTarget(false, true, Color.clear);
-                cmdBuffer.SetRenderTarget(workingTexture, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
-                cmdBuffer.ClearRenderTarget(false, true, Color.clear);
-            }
 
-            cmdBuffer.SetRenderTarget(s_WorkingTargets, workingTexture);
+            // Always clear buffers
+            // Each target on its own: a clear with both bound doesn't clear the second one in every render path.
+            // Alpha 0 is "every height" (ShadowHeight.hlsl), IDs 0 is "no shadow".
+            cmdBuffer.SetRenderTarget(casterIDs, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
+            cmdBuffer.ClearRenderTarget(false, true, Color.clear);
+            cmdBuffer.SetRenderTarget(workingTexture, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
+            cmdBuffer.ClearRenderTarget(false, true, Color.clear);
+
+            cmdBuffer.SetRenderTarget(s_WorkingTargets, BuiltinRenderTextureType.None);
+
             if (useArea)
+            {
                 cmdBuffer.DrawMesh(s_UnitQuad, clearMatrix, postRenderMaterial, 0, k_PassClearArea);
+            }
 
             var p = light.transform.position;
             cmdBuffer.SetGlobalVector(k_LightPosID, new Vector4(p.x, p.y, -p.z, 0));

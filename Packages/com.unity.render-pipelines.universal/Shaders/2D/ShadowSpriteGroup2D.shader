@@ -191,17 +191,11 @@ Shader "Hidden/ShadowSpriteGroup2D"
             #pragma fragment frag
             #pragma geometry geom
 
-            struct Attributes
-            {
-                float4 vertex : POSITION;
-                float2 uv : TEXCOORD0;
-            };
-
-            GeomData vert (Attributes v)
+            GeomData vert (uint vertexID : SV_VertexID)
             {
                 GeomData o;
-                o.vertex = float4(_ShadowCenter,0);
-                o.uv = v.uv;
+                o.vertex = float4(_ShadowCenter, 0);
+                o.uv = float2(0, 0);
                 o.info = _ShadowInfo;
                 o.casterID = _ShadowCasterID;
                 return o;
