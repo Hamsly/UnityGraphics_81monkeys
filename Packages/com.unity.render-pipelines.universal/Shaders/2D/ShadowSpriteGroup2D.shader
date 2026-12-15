@@ -52,7 +52,10 @@ Shader "Hidden/ShadowSpriteGroup2D"
         lightDir.xy = _LightPos.xy - vertexWS.xy;
         lightDir.z = 0;
 
-        const float _BaseOffset = ProjectionDistance(vertexWS, _LightPos) * vertexWS.z;
+        // Prevent tall casters (like trees) from reaching _LightPos.z and exploding ProjectionDistance
+        float maxZ = _LightPos.z - 0.04;
+        float clampedZ = min(vertexWS.z, maxZ);
+        const float _BaseOffset = min(ProjectionDistance(float3(vertexWS.xy, clampedZ), _LightPos) * clampedZ, 100.0);
 
         // Start of code to see if this point should be extruded
         const float3 lightDirection = normalize(lightDir);
