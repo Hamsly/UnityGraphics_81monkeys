@@ -304,6 +304,7 @@ namespace UnityEngine.Rendering.Universal
 
             private static readonly List<Vector3> s_Vertices = new List<Vector3>();
             private static readonly List<Vector4> s_ShadowInfo = new List<Vector4>();
+			private static readonly List<Vector4> s_AtlasRects = new List<Vector4>();
             private static readonly List<Vector2> s_CasterIDs = new List<Vector2>();
             private static readonly List<int> s_Indices = new List<int>();
 
@@ -319,6 +320,7 @@ namespace UnityEngine.Rendering.Universal
                 s_Vertices.Clear();
                 s_ShadowInfo.Clear();
                 s_CasterIDs.Clear();
+				s_AtlasRects.Clear();
                 s_Indices.Clear();
 
                 foreach (var caster in m_Members)
@@ -330,12 +332,14 @@ namespace UnityEngine.Rendering.Universal
                     s_Vertices.Add(member.shadowCenter);
                     s_ShadowInfo.Add(info);
                     s_CasterIDs.Add(CasterID(member));
+					s_AtlasRects.Add(member.GetAtlasUVRect());
                 }
 
                 mesh.indexFormat = s_Vertices.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16;
                 mesh.SetVertices(s_Vertices);
                 mesh.SetUVs(1, s_ShadowInfo);
                 mesh.SetUVs(2, s_CasterIDs);
+				mesh.SetUVs(3, s_AtlasRects);
                 mesh.SetIndices(s_Indices, MeshTopology.Points, 0, false);
             }
 

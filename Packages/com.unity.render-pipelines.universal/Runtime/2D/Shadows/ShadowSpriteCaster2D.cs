@@ -24,6 +24,7 @@ namespace UnityEngine.Rendering.Universal
         [SerializeField] float m_Direction = 0f;
         [SerializeField] Vector2 m_Size = Vector2.one;
         Mesh m_Mesh;
+        [SerializeField] Sprite m_Sprite;
         [SerializeField] Texture2D m_Texture;
         [SerializeField] SpriteCasterType m_SpriteCasterType;
         [SerializeField] private bool m_ReorientPerLight;
@@ -31,6 +32,7 @@ namespace UnityEngine.Rendering.Universal
 
         internal static readonly int k_ShadowTexture = Shader.PropertyToID("_ShadowTexture");
         internal static readonly int k_ShadowBasePos = Shader.PropertyToID("_ShadowBasePos");
+		internal static readonly int k_ShadowUVRectID = Shader.PropertyToID("_ShadowUVRectID");
         internal static readonly int k_ShadowInfo = Shader.PropertyToID("_ShadowInfo");
 
         private VertexAttributeDescriptor[] vertexLayout;
@@ -42,19 +44,8 @@ namespace UnityEngine.Rendering.Universal
         private Vector2 sizePrev = Vector2.zero;
         private SpriteCasterType spriteCasterTypePrev = SpriteCasterType.Standing;
         private bool reorientPerLightPrev = false;
-        public Texture2D texture
-        {
-            set
-            {
-                if (value != m_Texture)
-                {
-                    m_Texture = value;
-                    m_Size = m_Texture.texelSize;
-                    StaticShadowBatches.Invalidate(this);
-                }
-            }
-            get { return m_Texture; }
-        }
+
+        public Texture2D ActiveTexture => m_Sprite != null ? m_Sprite.texture : m_Texture;
 
         /// <summary>
         /// Anterra fork: the values a StaticShadowBatches sprite batch draws this caster with, the same ones
@@ -62,9 +53,9 @@ namespace UnityEngine.Rendering.Universal
         /// </summary>
         internal bool TryGetStaticBatchInfo(out Texture2D shadowTexture, out Vector4 shadowInfo)
         {
-            shadowTexture = m_Texture;
+            shadowTexture = ActiveTexture;
             shadowInfo = default;
-            if (m_SpriteCasterType != SpriteCasterType.Standing || m_ReorientPerLight || m_Texture == null ||
+            if (m_SpriteCasterType != SpriteCasterType.Standing || m_ReorientPerLight || shadowTexture  == null ||
                 materialType != Renderer2DData.ShadowMaterialTypes.SpriteShadow)
                 return false;
 
@@ -79,6 +70,23 @@ namespace UnityEngine.Rendering.Universal
                 Renderer2DData.ShadowMaterialTypes.SpriteShadowSimple;
 
             base.Awake();
+        }
+
+        internal Vector4 GetAtlasUVRect()
+        {
+            if (m_Sprite == null || m_Sprite.texture == null)
+                return new Vector4(0f, 0f, 1f, 1f);
+
+            Rect rect = m_Sprite.packed ? m_Sprite.textureRect : m_Sprite.rect;
+            float texW = m_Sprite.texture.width;
+            float texH = m_Sprite.texture.height;
+
+            return new Vector4(
+                rect.xMin / texW,
+                rect.yMin / texH,
+                rect.xMax / texW,
+                rect.yMax / texH
+            );
         }
 
         private void GenerateMesh(Vector2 size,float direction, ref Mesh mesh)
@@ -226,7 +234,9 @@ namespace UnityEngine.Rendering.Universal
         {
             if (!CastsShadows || material == null || !IsShadowedLayer(layerToRender)) return;
             cmdBuffer.SetGlobalVector(k_ShadowCenterID, shadowPosition);
-            cmdBuffer.SetGlobalTexture(k_ShadowTexture, texture);
+            cmdBuffer.SetGlobalTexture(k_ShadowTexture, ActiveTexture);
+			cmdBuffer.SetGlobalVector(k_ShadowUVRectID, GetAtlasUVRect());
+
 
             Vector2 lightPos = (Vector2)light.transform.position - new Vector2(shadowPosition.x, shadowPosition.y);
             float dir;
