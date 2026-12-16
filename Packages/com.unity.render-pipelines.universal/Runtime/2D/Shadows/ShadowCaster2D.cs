@@ -202,7 +202,8 @@ namespace UnityEngine.Rendering.Universal
 
             m_OwnerCheckVersion = version;
 
-            if (m_SilhouetteUserValue != desiredSilhouetteUserValue)
+            // Retry if it wasn't successfully set yet (e.g., another caster in the group updated it)
+            if (!m_SilhouetteUserValueSet || m_SilhouetteUserValue != desiredSilhouetteUserValue)
                 ApplySilhouetteUserValue();
 
             m_OwnerSilhouette = m_SilhouetteUserValueSet && SilhouettesHaveDataPass();

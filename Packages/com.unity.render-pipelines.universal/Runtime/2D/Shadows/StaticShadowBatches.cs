@@ -16,7 +16,8 @@ namespace UnityEngine.Rendering.Universal
     /// </summary>
     internal static class StaticShadowBatches
     {
-        private const float k_CellSize = 16f;
+        private const float k_CellSize = 128f;
+        private const float k_InvCellSize = 1 / k_CellSize;
 
         private enum Kind
         {
@@ -111,7 +112,7 @@ namespace UnityEngine.Rendering.Universal
 
             var center = caster.shadowCenter;
             var key = new Key(kind, texture != null ? texture.GetInstanceID() : 0, LayerKey(caster.m_ApplyToSortingLayers),
-                Mathf.FloorToInt(center.x / k_CellSize), Mathf.FloorToInt(center.y / k_CellSize));
+                Mathf.FloorToInt(center.x * k_InvCellSize), Mathf.FloorToInt(center.y * k_InvCellSize));
 
             if (!s_Batches.TryGetValue(key, out var batch))
             {
@@ -298,17 +299,46 @@ namespace UnityEngine.Rendering.Universal
         /// caster with its shadow center as the position, _ShadowInfo in TEXCOORD1 and its ID in TEXCOORD2. The
         /// geometry shader builds each shadow quad as it does for a single caster.
         /// </summary>
-        private sealed class StaticShadowSpriteBatch : StaticShadowBatch
+        internal sealed class StaticShadowSpriteBatch : StaticShadowBatch
         {
             private static readonly int k_ShadowTextureID = Shader.PropertyToID("_ShadowTexture");
 
             private static readonly List<Vector3> s_Vertices = new List<Vector3>();
-            private static readonly List<Vector4> s_ShadowInfo = new List<Vector4>();
-			private static readonly List<Vector4> s_AtlasRects = new List<Vector4>();
+            private static readonly List<Vector3> s_Corners  = new List<Vector3>();
+            private static readonly List<Vector4> s_Info     = new List<Vector4>();
+            private static readonly List<Vector4> s_UVRects  = new List<Vector4>();
             private static readonly List<Vector2> s_CasterIDs = new List<Vector2>();
-            private static readonly List<int> s_Indices = new List<int>();
+            private static readonly List<int>     s_Indices  = new List<int>();
 
             private readonly Texture2D m_Texture;
+
+            // Shared 4-vertex quad used by dynamic Standing shadows in Pass 0 (replaces DrawProcedural)
+            private static Mesh s_StandingQuadMesh;
+            public static Mesh StandingQuadMesh
+            {
+                get
+                {
+                    if (s_StandingQuadMesh == null)
+                    {
+                        s_StandingQuadMesh = new Mesh { name = "DynamicStandingShadowQuad" };
+                        s_StandingQuadMesh.SetVertices(new List<Vector3>
+                        {
+                            Vector3.zero, Vector3.zero, Vector3.zero, Vector3.zero
+                        });
+                        s_StandingQuadMesh.SetUVs(0, new List<Vector2> { Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero });
+                        s_StandingQuadMesh.SetUVs(1, new List<Vector3>
+                        {
+                            new Vector3( 1f, 0f, 1f), // v0: Bottom-Right
+                            new Vector3( 1f, 1f, 1f), // v1: Top-Right
+                            new Vector3(-1f, 1f, 1f), // v2: Top-Left
+                            new Vector3(-1f, 0f, 1f)  // v3: Bottom-Left
+                        });
+                        s_StandingQuadMesh.SetTriangles(new[] { 0, 1, 3, 1, 2, 3 }, 0);
+                        s_StandingQuadMesh.bounds = new Bounds(Vector3.zero, new Vector3(10000f, 10000f, 10000f));
+                    }
+                    return s_StandingQuadMesh;
+                }
+            }
 
             internal StaticShadowSpriteBatch(object key, Texture2D texture) : base(key)
             {
@@ -318,34 +348,87 @@ namespace UnityEngine.Rendering.Universal
             protected override void Build(Mesh mesh)
             {
                 s_Vertices.Clear();
-                s_ShadowInfo.Clear();
+                s_Corners.Clear();
+                s_Info.Clear();
+                s_UVRects.Clear();
                 s_CasterIDs.Clear();
-				s_AtlasRects.Clear();
                 s_Indices.Clear();
 
                 foreach (var caster in m_Members)
                 {
-                    if (caster is not ShadowSpriteCaster2D member || member == null || !member.TryGetStaticBatchInfo(out _, out var info))
+                    if (caster is not ShadowSpriteCaster2D member || member == null)
                         continue;
 
-                    s_Indices.Add(s_Vertices.Count);
-                    s_Vertices.Add(member.shadowCenter);
-                    s_ShadowInfo.Add(info);
-                    s_CasterIDs.Add(CasterID(member));
-					s_AtlasRects.Add(member.GetAtlasUVRect());
+                    if (!member.TryGetStaticBatchInfo(out bool isStanding, out Vector4 info, out Vector4 uvRect))
+                        continue;
+
+                    int baseVertex = s_Vertices.Count;
+                    Vector2 idVec = CasterID(member);
+
+                    if (isStanding)
+                    {
+                        Vector3 center = member.shadowCenter;
+                        for (int i = 0; i < 4; i++)
+                        {
+                            s_Vertices.Add(center);
+                            s_Info.Add(info);
+                            s_UVRects.Add(uvRect);
+                            s_CasterIDs.Add(idVec);
+                        }
+
+                        s_Corners.Add(new Vector3( 1f, 0f, 1f)); // v0: Bottom-Right
+                        s_Corners.Add(new Vector3( 1f, 1f, 1f)); // v1: Top-Right
+                        s_Corners.Add(new Vector3(-1f, 1f, 1f)); // v2: Top-Left
+                        s_Corners.Add(new Vector3(-1f, 0f, 1f)); // v3: Bottom-Left
+                    }
+                    else
+                    {
+                        // Flat sprite caster: bake its 4 world-space quad corners directly into the batch
+                        member.GetFlatWorldQuad(out Vector3 w0, out Vector3 w1, out Vector3 w2, out Vector3 w3);
+                        Vector3 center = member.shadowCenter;
+                        Vector4 flatInfo = new Vector4(center.x, center.y, center.z, 1f); // w = 1.0 marks batched Flat
+
+                        s_Vertices.Add(w0);
+                        s_Vertices.Add(w1);
+                        s_Vertices.Add(w2);
+                        s_Vertices.Add(w3);
+
+                        s_Corners.Add(new Vector3(0f, 0f, 0f)); // Bottom-Left
+                        s_Corners.Add(new Vector3(0f, 1f, 0f)); // Top-Left
+                        s_Corners.Add(new Vector3(1f, 1f, 0f)); // Top-Right
+                        s_Corners.Add(new Vector3(1f, 0f, 0f)); // Bottom-Right
+
+                        for (int i = 0; i < 4; i++)
+                        {
+                            s_Info.Add(flatInfo);
+                            s_UVRects.Add(uvRect);
+                            s_CasterIDs.Add(idVec);
+                        }
+                    }
+
+                    // Two triangles per quad
+                    s_Indices.Add(baseVertex + 0);
+                    s_Indices.Add(baseVertex + 1);
+                    s_Indices.Add(baseVertex + 3);
+
+                    s_Indices.Add(baseVertex + 1);
+                    s_Indices.Add(baseVertex + 2);
+                    s_Indices.Add(baseVertex + 3);
                 }
 
+                mesh.Clear();
                 mesh.indexFormat = s_Vertices.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16;
                 mesh.SetVertices(s_Vertices);
-                mesh.SetUVs(1, s_ShadowInfo);
-                mesh.SetUVs(2, s_CasterIDs);
-				mesh.SetUVs(3, s_AtlasRects);
-                mesh.SetIndices(s_Indices, MeshTopology.Points, 0, false);
+                mesh.SetUVs(0, s_Corners);
+                mesh.SetUVs(1, s_Info);
+                mesh.SetUVs(2, s_UVRects);
+                mesh.SetUVs(3, s_CasterIDs);
+                mesh.SetTriangles(s_Indices, 0, false);
             }
 
             protected override void DrawMesh(CommandBuffer cmdBuffer, Material material, Mesh mesh)
             {
-                if (m_Texture == null)
+                if (m_Texture == null || mesh.vertexCount == 0)
                     return;
 
                 cmdBuffer.SetGlobalTexture(k_ShadowTextureID, m_Texture);

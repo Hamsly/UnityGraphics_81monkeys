@@ -35,6 +35,16 @@ namespace UnityEngine.Rendering.Universal
 		internal static readonly int k_ShadowUVRect = Shader.PropertyToID("_ShadowUVRect");
         internal static readonly int k_ShadowInfo = Shader.PropertyToID("_ShadowInfo");
 
+        private static readonly Vector3[] s_FlatVertices = new Vector3[4];
+        private static readonly List<Vector3> s_FlatCorners = new List<Vector3>
+        {
+            new Vector3(0f, 0f, 0f), // Bottom-Left
+            new Vector3(0f, 1f, 0f), // Top-Left
+            new Vector3(1f, 0f, 0f), // Bottom-Right
+            new Vector3(1f, 1f, 0f)  // Top-Right
+        };
+        private static readonly int[] s_FlatTriangles = { 0, 1, 2, 2, 1, 3 };
+
         private VertexAttributeDescriptor[] vertexLayout;
 
         private Vector2 basePos1;
@@ -49,26 +59,50 @@ namespace UnityEngine.Rendering.Universal
 
         /// <summary>
         /// Anterra fork: the values a StaticShadowBatches sprite batch draws this caster with, the same ones
-        /// CastShadows sets. False for casters that can't be batched (flat, or reoriented for each light).
+        /// CastShadows sets. False for casters that can't be batched (reoriented for each light).
         /// </summary>
         internal bool TryGetStaticBatchInfo(out Texture2D shadowTexture, out Vector4 shadowInfo)
         {
             shadowTexture = ActiveTexture;
+            return TryGetStaticBatchInfo(out _, out shadowInfo, out _);
+        }
+
+        internal bool TryGetStaticBatchInfo(out bool isStanding, out Vector4 shadowInfo, out Vector4 uvRect)
+        {
+            isStanding = m_SpriteCasterType == SpriteCasterType.Standing;
             shadowInfo = default;
-            if (m_SpriteCasterType != SpriteCasterType.Standing || m_ReorientPerLight || shadowTexture  == null ||
-                materialType != Renderer2DData.ShadowMaterialTypes.SpriteShadow)
+            uvRect = GetAtlasUVRect();
+
+            if (m_ReorientPerLight || ActiveTexture == null)
                 return false;
 
-            shadowInfo = new Vector4(m_Size.x, m_Size.y * (1f - m_basePoint), m_Direction * Mathf.Deg2Rad, m_basePoint);
+            if (isStanding)
+                shadowInfo = new Vector4(m_Size.x, m_Size.y * (1f - m_basePoint), m_Direction * Mathf.Deg2Rad, m_basePoint);
+
             return true;
         }
+
+        internal void GetFlatWorldQuad(out Vector3 w0, out Vector3 w1, out Vector3 w2, out Vector3 w3)
+        {
+            float dir = m_Direction * Mathf.Deg2Rad;
+            Vector3 wDir = new Vector3(Mathf.Cos(dir), Mathf.Sin(dir), 0f);
+            Vector3 hDir = new Vector3(-wDir.y, wDir.x, 0f);
+
+            float ww = m_Size.x * 0.5f;
+            float hh = m_Size.y * 0.5f;
+            Matrix4x4 l2w = transform.localToWorldMatrix;
+
+            w0 = l2w.MultiplyPoint3x4((wDir * -ww) + (hDir * -hh));
+            w1 = l2w.MultiplyPoint3x4((wDir * -ww) + (hDir *  hh));
+            w2 = l2w.MultiplyPoint3x4((wDir *  ww) + (hDir *  hh));
+            w3 = l2w.MultiplyPoint3x4((wDir *  ww) + (hDir * -hh));
+        }
+
+
         private new void Awake()
         {
             m_Mesh = null;
-            materialType = m_SpriteCasterType == SpriteCasterType.Standing ?
-                Renderer2DData.ShadowMaterialTypes.SpriteShadow :
-                Renderer2DData.ShadowMaterialTypes.SpriteShadowSimple;
-
+            materialType = Renderer2DData.ShadowMaterialTypes.SpriteShadow;
             base.Awake();
         }
 
@@ -116,7 +150,7 @@ namespace UnityEngine.Rendering.Universal
             switch (m_SpriteCasterType)
             {
                 case SpriteCasterType.Standing:
-                    rr = m_Size.x;
+                    rr = Mathf.Max(m_Size.x, m_Size.y);
                     break;
 
                 case SpriteCasterType.Flat:
@@ -137,64 +171,30 @@ namespace UnityEngine.Rendering.Universal
         Vector2[] UVs = new Vector2[NUMBER_OF_VERTS];
         int[] triangles = new int[4 * 3];
 
-        private void GenerateFlatSpriteMesh(Vector2 size,float direction, ref Mesh mesh)
+        private void GenerateFlatSpriteMesh(Vector2 size, float direction, ref Mesh mesh)
         {
+            if (mesh == null)
+                mesh = new Mesh { name = gameObject.name };
 
-
-
-            //direction -= (Mathf.PI / 2);
-            Vector3 wDirectionVector = new Vector3(Mathf.Cos(direction), Mathf.Sin(direction),0);
-            Vector3 hDirectionVector = new Vector3(-wDirectionVector.y, wDirectionVector.x, 0);
+            Vector3 wDirectionVector = new Vector3(Mathf.Cos(direction), Mathf.Sin(direction), 0f);
+            Vector3 hDirectionVector = new Vector3(-wDirectionVector.y, wDirectionVector.x, 0f);
 
             float ww = size.x * 0.5f;
             float hh = size.y * 0.5f;
-            vertices[0] = (wDirectionVector * -ww) + (hDirectionVector * -hh);
-            vertices[1] = (wDirectionVector * -ww) + (hDirectionVector * hh);
-            vertices[2] = (wDirectionVector * ww) + (hDirectionVector * -hh);
-            vertices[3] = (wDirectionVector * ww) + (hDirectionVector * hh);
-            vertices[4] = Vector3.zero;
 
-            UVs[0] = new Vector2(0, 0);
-            UVs[1] = new Vector2(0, 1);
-            UVs[2] = new Vector2(1, 0);
-            UVs[3] = new Vector2(1, 1);
-            UVs[4] = new Vector2(0.5f, 0.5f);
-
-            //float dd = UnityEngine.Mathf.Sqrt((size.x * size.x) + (size.y * size.y));
-
-            int i = 0;
-            triangles[i++] = 0;
-            triangles[i++] = 1;
-            triangles[i++] = 4;
-
-            triangles[i++] = 1;
-            triangles[i++] = 3;
-            triangles[i++] = 4;
-
-            triangles[i++] = 3;
-            triangles[i++] = 2;
-            triangles[i++] = 4;
-
-            triangles[i++] = 2;
-            triangles[i++] = 0;
-            triangles[i++] = 4;
+            s_FlatVertices[0] = (wDirectionVector * -ww) + (hDirectionVector * -hh);
+            s_FlatVertices[1] = (wDirectionVector * -ww) + (hDirectionVector *  hh);
+            s_FlatVertices[2] = (wDirectionVector *  ww) + (hDirectionVector * -hh);
+            s_FlatVertices[3] = (wDirectionVector *  ww) + (hDirectionVector *  hh);
 
             mesh.Clear();
-
-            mesh.name = gameObject.name;
-
-            mesh.vertices = vertices;
-            mesh.uv2 = UVs;
-            mesh.triangles = triangles;
+            mesh.vertices = s_FlatVertices;
+            mesh.SetUVs(1, s_FlatCorners); // Binds to TEXCOORD1 (float3 corner) with z = 0.0
+            mesh.triangles = s_FlatTriangles;
         }
 
         protected new void Start()
         {
-            if (m_SpriteCasterType == SpriteCasterType.Flat)
-            {
-                m_Mesh = new Mesh();
-            }
-
             GenerateMesh(m_Size, m_Direction * Mathf.Deg2Rad, ref m_Mesh);
             base.Start();
         }
@@ -212,10 +212,6 @@ namespace UnityEngine.Rendering.Universal
             {
                 spriteCasterTypePrev = m_SpriteCasterType;
                 rebuildMesh = true;
-
-                materialType = m_SpriteCasterType == SpriteCasterType.Standing ?
-                    Renderer2DData.ShadowMaterialTypes.SpriteShadow :
-                    Renderer2DData.ShadowMaterialTypes.SpriteShadowSimple;
             }
 
             if (m_ReorientPerLight != reorientPerLightPrev)
@@ -230,40 +226,32 @@ namespace UnityEngine.Rendering.Universal
             }
         }
 
-        public override void CastShadows(CommandBuffer cmdBuffer, int layerToRender,Light2D light, Material material,int groupIndex)
+        public override void CastShadows(CommandBuffer cmdBuffer, int layerToRender, Light2D light, Material material, int groupIndex)
         {
-            if (!CastsShadows || material == null || !IsShadowedLayer(layerToRender)) return;
+            if (!CastsShadows || material == null || !IsShadowedLayer(layerToRender))
+                return;
+
             cmdBuffer.SetGlobalVector(k_ShadowCenterID, shadowPosition);
             cmdBuffer.SetGlobalTexture(k_ShadowTexture, ActiveTexture);
-			cmdBuffer.SetGlobalVector(k_ShadowUVRect, GetAtlasUVRect());
-
+            cmdBuffer.SetGlobalVector(k_ShadowUVRect, GetAtlasUVRect());
 
             Vector2 lightPos = (Vector2)light.transform.position - new Vector2(shadowPosition.x, shadowPosition.y);
-            float dir;
+            float dir = m_ReorientPerLight
+                ? ((m_Direction + 90f) * Mathf.Deg2Rad) + Mathf.Atan2(lightPos.y, lightPos.x)
+                : m_Direction * Mathf.Deg2Rad;
 
-            if (m_ReorientPerLight)
-            {
-                dir = ((m_Direction + 90) * Mathf.Deg2Rad) + Mathf.Atan2(lightPos.y, lightPos.x);
-            }
-            else
-            {
-                dir = m_Direction * Mathf.Deg2Rad;
-            }
-
-            cmdBuffer.SetGlobalVector(k_ShadowInfo,new Vector4(m_Size.x,m_Size.y * (1f - m_basePoint),dir,m_basePoint));
+            cmdBuffer.SetGlobalVector(k_ShadowInfo, new Vector4(m_Size.x, m_Size.y * (1f - m_basePoint), dir, m_basePoint));
 
             if (m_SpriteCasterType == SpriteCasterType.Standing)
             {
-                cmdBuffer.DrawProcedural(transform.localToWorldMatrix,material,0,MeshTopology.Points,1);
+                cmdBuffer.DrawMesh(StaticShadowBatches.StaticShadowSpriteBatch.StandingQuadMesh, Matrix4x4.identity, material, 0, 0);
             }
             else
             {
                 if (m_ReorientPerLight)
-                {
                     GenerateMesh(m_Size, dir, ref m_Mesh);
-                }
 
-                cmdBuffer.DrawMesh(m_Mesh, transform.localToWorldMatrix, material,0,0);
+                cmdBuffer.DrawMesh(m_Mesh, transform.localToWorldMatrix, material, 0, 0);
             }
         }
 
