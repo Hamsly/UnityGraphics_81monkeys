@@ -53,6 +53,9 @@ namespace UnityEngine.Rendering.Universal
         internal int m_UpdaterIndex = -1;
         private bool m_Started;
 
+        private bool m_CachedHasDataPass;
+        private bool m_DataPassDirty = true;
+
         // Position the cached bounds were computed for. NaN forces the first computation.
         private float m_BoundsPositionX = float.NaN;
         private float m_BoundsPositionY = float.NaN;
@@ -217,6 +220,16 @@ namespace UnityEngine.Rendering.Universal
 
         private bool SilhouettesHaveDataPass()
         {
+            if (!m_DataPassDirty)
+                return m_CachedHasDataPass;
+
+            if (silhouetteRendererCount == 0)
+            {
+                m_CachedHasDataPass = false;
+                m_DataPassDirty = false;
+                return false;
+            }
+
             for (var i = 0; i < silhouetteRendererCount; i++)
             {
                 var renderer = GetSilhouetteRenderer(i);
@@ -225,7 +238,11 @@ namespace UnityEngine.Rendering.Universal
 
                 var material = renderer.sharedMaterial;
                 if (material == null)
+                {
+                    m_CachedHasDataPass = false;
+                    m_DataPassDirty = false;
                     return false;
+                }
 
                 var shader = material.shader;
                 if (!s_HasDataPass.TryGetValue(shader, out var hasPass))
@@ -235,9 +252,15 @@ namespace UnityEngine.Rendering.Universal
                 }
 
                 if (!hasPass)
+                {
+                    m_CachedHasDataPass = false;
+                    m_DataPassDirty = false;
                     return false;
+                }
             }
 
+            m_CachedHasDataPass = true;
+            m_DataPassDirty = false;
             return true;
         }
 

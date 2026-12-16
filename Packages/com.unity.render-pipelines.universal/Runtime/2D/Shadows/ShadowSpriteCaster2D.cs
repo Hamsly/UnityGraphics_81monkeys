@@ -49,6 +49,7 @@ namespace UnityEngine.Rendering.Universal
 
         private Vector2 basePos1;
         private Vector2 basePos2;
+        private Vector4 cachedUVRect;
 
         private float directionPrev = 0;
         private Vector2 sizePrev = Vector2.zero;
@@ -71,7 +72,7 @@ namespace UnityEngine.Rendering.Universal
         {
             isStanding = m_SpriteCasterType == SpriteCasterType.Standing;
             shadowInfo = default;
-            uvRect = GetAtlasUVRect();
+            uvRect = cachedUVRect;
 
             if (m_ReorientPerLight || ActiveTexture == null)
                 return false;
@@ -106,7 +107,7 @@ namespace UnityEngine.Rendering.Universal
             base.Awake();
         }
 
-        internal Vector4 GetAtlasUVRect()
+        private Vector4 GetAtlasUVRect()
         {
             if (m_Sprite == null || m_Sprite.texture == null)
                 return new Vector4(0f, 0f, 1f, 1f);
@@ -195,6 +196,7 @@ namespace UnityEngine.Rendering.Universal
 
         protected new void Start()
         {
+            cachedUVRect = GetAtlasUVRect();
             GenerateMesh(m_Size, m_Direction * Mathf.Deg2Rad, ref m_Mesh);
             base.Start();
         }
@@ -233,7 +235,7 @@ namespace UnityEngine.Rendering.Universal
 
             cmdBuffer.SetGlobalVector(k_ShadowCenterID, shadowPosition);
             cmdBuffer.SetGlobalTexture(k_ShadowTexture, ActiveTexture);
-            cmdBuffer.SetGlobalVector(k_ShadowUVRect, GetAtlasUVRect());
+            cmdBuffer.SetGlobalVector(k_ShadowUVRect, cachedUVRect);
 
             Vector2 lightPos = (Vector2)light.transform.position - new Vector2(shadowPosition.x, shadowPosition.y);
             float dir = m_ReorientPerLight
