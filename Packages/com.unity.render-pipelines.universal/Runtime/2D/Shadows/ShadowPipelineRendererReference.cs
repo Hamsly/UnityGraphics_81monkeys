@@ -12,6 +12,8 @@ namespace UnityEngine.Rendering.Universal
         [Tooltip("A list of the shader passes to be used when rendering. If null all shader passes will be run")]
         public int[] Passes;
 
+        public bool UsesRendererMaterial => MaterialOverride == null;
+
         public Material Material
         {
             get
@@ -19,11 +21,7 @@ namespace UnityEngine.Rendering.Universal
                 if (MaterialOverride != null) return MaterialOverride;
                 if (TargetRenderer == null) return null;
 
-#if UNITY_EDITOR
                 return TargetRenderer.sharedMaterial;
-#else
-                return TargetRenderer.material;
-#endif
             }
 
             set

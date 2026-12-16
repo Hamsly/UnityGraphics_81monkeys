@@ -18,8 +18,23 @@ namespace UnityEngine.Rendering.Universal
 
         internal override bool isOverheadShadow => m_IsOverheadShadow;
 
-        // The silhouettes use their own materials and passes, so they are always drawn.
-        protected override bool supportsOwnerSilhouette => false;
+        protected override int silhouetteRendererCount => m_SilhouettedRendererRefs?.Length ?? 0;
+        protected override Renderer GetSilhouetteRenderer(int index) => m_SilhouettedRendererRefs[index]?.TargetRenderer;
+
+
+        protected override bool UseRenderersForSilhouettes()
+        {
+            if (m_SilhouettedRendererRefs == null)
+                return false;
+
+            foreach (var reference in m_SilhouettedRendererRefs)
+            {
+                if (reference != null && reference.TargetRenderer != null && !reference.UsesRendererMaterial)
+                    return false;
+            }
+
+            return true;
+        }
 
         // Anterra fork: the old code wrote the group index into the shared material's stencil value before each draw,
         // but command buffers read material values when they run, so every custom draw used the last value written.
