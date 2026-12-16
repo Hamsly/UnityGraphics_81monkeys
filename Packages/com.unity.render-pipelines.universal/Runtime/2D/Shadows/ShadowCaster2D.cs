@@ -120,10 +120,14 @@ namespace UnityEngine.Rendering.Universal
         private bool m_OwnerSilhouette;
         private static readonly Dictionary<Shader, bool> s_HasDataPass = new Dictionary<Shader, bool>();
 
-        // False for casters whose silhouettes are drawn with their own materials.
-        protected virtual bool supportsOwnerSilhouette => true;
+        protected virtual int silhouetteRendererCount => m_SilhouettedRenderers?.Length ?? 0;
+        protected virtual Renderer GetSilhouetteRenderer(int index) => m_SilhouettedRenderers[index];
+        protected virtual bool UseRenderersForSilhouettes() => true;
 
-        private uint desiredSilhouetteUserValue => isActiveAndEnabled && supportsOwnerSilhouette && useRendererSilhouette
+        private uint desiredSilhouetteUserValue =>
+            isActiveAndEnabled &&
+            useRendererSilhouette &&
+            UseRenderersForSilhouettes()
             ? (uint)GetShadowGroup() % 65534u + 1u
             : 0u;
 
@@ -157,13 +161,14 @@ namespace UnityEngine.Rendering.Universal
         private void ApplySilhouetteUserValue()
         {
             var value = desiredSilhouetteUserValue;
-            var renderers = m_SilhouettedRenderers;
+            var count = silhouetteRendererCount;
             var allSet = value != 0;
 
-            if (renderers != null)
+            if (count > 0)
             {
-                foreach (var renderer in renderers)
+                for (var i = 0; i < count; i++)
                 {
+                    var renderer = GetSilhouetteRenderer(i);
                     if (renderer == null)
                         continue;
 
@@ -211,8 +216,9 @@ namespace UnityEngine.Rendering.Universal
 
         private bool SilhouettesHaveDataPass()
         {
-            foreach (var renderer in m_SilhouettedRenderers)
+            for (var i = 0; i < silhouetteRendererCount; i++)
             {
+                var renderer = GetSilhouetteRenderer(i);
                 if (renderer == null)
                     continue;
 
