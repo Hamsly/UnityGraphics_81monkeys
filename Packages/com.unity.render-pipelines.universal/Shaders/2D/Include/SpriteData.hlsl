@@ -79,6 +79,30 @@ float4 SpriteDataOwner()
     return float4(owner / 65535.0, 0, 0, owner > 0 ? 1 : 0);
 }
 
+float4 SpriteDataOwner(float owner)
+{
+    uint id = (uint)round(owner);
+    if (id == 0u)
+    {
+        // Fall back to unity_RendererUserValue for dynamic/tint-animated sprites
+        id = unity_RendererUserValue & 0xFFFFu;
+    }
+    return float4((float)id / 65535.0, 0, 0, id > 0u ? 1 : 0);
+}
+
+float UnpackSpriteCasterID(inout float4 vertexColor)
+{
+    uint4 bytes = (uint4)round(saturate(vertexColor) * 255.0);
+    uint4 lowNibbles = bytes & 15u;
+    uint id = (lowNibbles.r | (lowNibbles.g << 4) | (lowNibbles.b << 8) | (lowNibbles.a << 12)) ^ 65535u;
+
+    // Strip low 4 bits and replicate high 4 bits into low 4 bits so 0xF0 -> 0xFF (pure white = 1.0!)
+    uint4 highNibbles = bytes & 240u;
+    vertexColor = float4(highNibbles | (highNibbles >> 4)) / 255.0;
+
+    return (float)id;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Deferred sprite lighting (SpriteDeferredLighting)
 //

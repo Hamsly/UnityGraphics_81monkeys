@@ -119,6 +119,7 @@ namespace UnityEngine.Rendering.Universal
         // texture ShadowRendering removes every such caster's own shadow in one full screen draw per light.
         private uint m_SilhouetteUserValue;
         private bool m_SilhouetteUserValueSet;
+        private bool m_UseFallbackUserValue;
         private int m_OwnerCheckVersion = -1;
         private bool m_OwnerSilhouette;
         private static readonly Dictionary<Shader, bool> s_HasDataPass = new Dictionary<Shader, bool>();
@@ -134,11 +135,15 @@ namespace UnityEngine.Rendering.Universal
             ? (uint)GetShadowGroup() % 65534u + 1u
             : 0u;
 
-        private static bool TryGetShaderUserValue(Renderer renderer, out uint value)
+        private bool TryGetShaderUserValue(Renderer renderer, out uint value)
         {
             switch (renderer)
             {
-                case SpriteRenderer spriteRenderer: value = UnityEngine.U2D.SpriteRendererDataAccessExtensions.GetShaderUserValue(spriteRenderer); return true;
+                case SpriteRenderer spriteRenderer:
+                    value = m_UseFallbackUserValue
+                    ? U2D.SpriteRendererDataAccessExtensions.GetShaderUserValue(spriteRenderer)
+                    : DecodeColorOwner(spriteRenderer.color);
+                    return true;
                 case MeshRenderer meshRenderer: value = meshRenderer.GetShaderUserValue(); return true;
                 case SkinnedMeshRenderer skinnedMeshRenderer: value = skinnedMeshRenderer.GetShaderUserValue(); return true;
                 case UnityEngine.Tilemaps.TilemapRenderer tilemapRenderer: value = tilemapRenderer.GetShaderUserValue(); return true;
@@ -146,15 +151,41 @@ namespace UnityEngine.Rendering.Universal
             }
         }
 
-        private static void SetShaderUserValue(Renderer renderer, uint value)
+        private void SetShaderUserValue(Renderer renderer, uint value)
         {
             switch (renderer)
             {
-                case SpriteRenderer spriteRenderer: UnityEngine.U2D.SpriteRendererDataAccessExtensions.SetShaderUserValue(spriteRenderer, value); break;
+                case SpriteRenderer spriteRenderer:
+                    if (m_UseFallbackUserValue)
+                        U2D.SpriteRendererDataAccessExtensions.SetShaderUserValue(spriteRenderer, value);
+                    else
+                        spriteRenderer.color = EncodeColorOwner(spriteRenderer.color, value);
+                    break;
+                    spriteRenderer.color = EncodeColorOwner(spriteRenderer.color, value);
+                    break;
                 case MeshRenderer meshRenderer: meshRenderer.SetShaderUserValue(value); break;
                 case SkinnedMeshRenderer skinnedMeshRenderer: skinnedMeshRenderer.SetShaderUserValue(value); break;
                 case UnityEngine.Tilemaps.TilemapRenderer tilemapRenderer: tilemapRenderer.SetShaderUserValue(value); break;
             }
+        }
+
+        private static Color EncodeColorOwner(Color32 c, uint owner)
+        {
+            uint encoded = owner ^ 0xFFFFu;
+            c.r = (byte)((c.r & 0xF0) | ((int)encoded & 0x0F));
+            c.g = (byte)((c.g & 0xF0) | (((int)encoded >> 4) & 0x0F));
+            c.b = (byte)((c.b & 0xF0) | (((int)encoded >> 8) & 0x0F));
+            c.a = (byte)((c.a & 0xF0) | (((int)encoded >> 12) & 0x0F));
+            return c;
+        }
+
+        private static uint DecodeColorOwner(Color32 c)
+        {
+            uint b0 = (uint)(c.r & 0x0F);
+            uint b1 = (uint)(c.g & 0x0F) << 4;
+            uint b2 = (uint)(c.b & 0x0F) << 8;
+            uint b3 = (uint)(c.a & 0x0F) << 12;
+            return (b0 | b1 | b2 | b3) ^ 0xFFFFu;
         }
 
         /// <summary>
@@ -210,12 +241,32 @@ namespace UnityEngine.Rendering.Universal
 
             m_OwnerCheckVersion = version;
 
-            // Retry if it wasn't successfully set yet (e.g., another caster in the group updated it)
-            if (!m_SilhouetteUserValueSet || m_SilhouetteUserValue != desiredSilhouetteUserValue)
+            var desired = desiredSilhouetteUserValue;
+            if (!m_SilhouetteUserValueSet || m_SilhouetteUserValue != desired || HasColorBeenOverwritten(desired))
+            {
                 ApplySilhouetteUserValue();
+            }
 
             m_OwnerSilhouette = m_SilhouetteUserValueSet && SilhouettesHaveDataPass();
             return m_OwnerSilhouette;
+        }
+
+        private bool HasColorBeenOverwritten(uint expectedValue)
+        {
+            if (m_UseFallbackUserValue || expectedValue == 0 || m_SilhouettedRenderers == null)
+                return false;
+
+            for (int i = 0; i < m_SilhouettedRenderers.Length; i++)
+            {
+                if (m_SilhouettedRenderers[i] is SpriteRenderer sr && DecodeColorOwner(sr.color) != expectedValue)
+                {
+                    // An external script/animation overwrote sr.color -> switch to SetShaderUserValue permanently
+                    m_UseFallbackUserValue = true;
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private bool SilhouettesHaveDataPass()
